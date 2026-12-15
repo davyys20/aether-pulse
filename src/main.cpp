@@ -14,7 +14,7 @@ namespace {
 
 struct ModConfig {
     bool enabled = true;
-    int bufferTicks = 18;
+    int bufferTicks = 24;
     bool orbAssist = true;
     bool straightFly = true;
     int straightPercent = 75;
@@ -55,7 +55,7 @@ void saveConfig() {
 void loadConfig() {
     auto* mod = Mod::get();
     g_state.cfg.enabled = mod->getSavedValue<bool>("enabled", true);
-    g_state.cfg.bufferTicks = std::clamp<int>(mod->getSavedValue<int64_t>("buffer-ticks", 18), 0, 60);
+    g_state.cfg.bufferTicks = std::clamp<int>(mod->getSavedValue<int64_t>("buffer-ticks", 24), 0, 60);
     g_state.cfg.orbAssist = mod->getSavedValue<bool>("orb-assist", true);
     g_state.cfg.straightFly = mod->getSavedValue<bool>("straight-fly", true);
     g_state.cfg.straightPercent = std::clamp<int>(mod->getSavedValue<int64_t>("straight-percent", 75), 0, 100);
@@ -246,7 +246,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         closeBtn->setPosition({panelW - 14.f, panelH - 13.f});
         m_menu->addChild(closeBtn);
 
-        // FILA 1: ESTADO GENERAL [C]
         ccColor3B stateFill = g_state.cfg.enabled ? ccColor3B{42, 22, 64} : ccColor3B{44, 18, 24};
         ccColor3B stateBorder = g_state.cfg.enabled ? accent : ccColor3B{235, 64, 82};
 
@@ -260,7 +259,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         toggleBtn->setPosition({panelW / 2.f, panelH - 41.f});
         m_menu->addChild(toggleBtn);
 
-        // FILA 2: TICKS REALES (0 - 60)
         float row2Y = panelH - 68.f;
         float msDelay = (g_state.cfg.bufferTicks / 240.0f) * 1000.0f;
         std::string tickTxt = fmt::format("TICKS: {} ({:.0f}ms)", g_state.cfg.bufferTicks, msDelay);
@@ -286,7 +284,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         plus5->setPosition({panelW - 20.f, row2Y});
         m_menu->addChild(plus5);
 
-        // FILA 3: STRAIGHT-FLY + ORB/RESCATE
         float row3Y = panelH - 94.f;
         auto* straightBtn = makeBtn(
             g_state.cfg.straightFly ? fmt::format("SF: {}%", g_state.cfg.straightPercent) : "SF: OFF",
@@ -316,7 +313,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         orbBtn->setPosition({panelW - 78.f, row3Y});
         m_menu->addChild(orbBtn);
 
-        // LOGS DE SALVADAS
         auto* logBox = CCLayerColor::create({8, 7, 14, 215}, panelW - 20.f, 76.f);
         logBox->setPosition({10.f, 8.f});
         m_container->addChild(logBox, 1);
@@ -401,34 +397,69 @@ AetherOverlay* getOrAttachOverlay() {
     return overlay;
 }
 
-bool trajectoryHitsHazard(PlayLayer* pl, PlayerObject* player, int ticks, bool simulateJump) {
-    if (!pl || !player || !pl->m_objects || ticks <= 0) return false;
+// Detecta colision contra Pinchos (Hazard) y Estructuras/Rampas (Solid/Slope) usando hitboxes reales
+bool pointHitsObstacle(PlayLayer* pl, float x, float y, float radius, bool includeSolids) {
+    if (!pl || !pl->m_objects) return false;
+    CCRect probe = {x - radius, y - radius, radius * 2.f, radius * 2.f};
+
+    for (auto* gObj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        if (!gObj || gObj->m_isGroupDisabled) continue;
+        auto oPos = gObj->getPosition();
+        if (std::abs(oPos.x - x) > 65.f || std::abs(oPos.y - y) > 65.f) continue;
+
+        auto t = gObj->m_objectType;
+        bool isHazard = (t == GameObjectType::Hazard);
+        bool isSolid = includeSolids && (t == GameObjectType::Solid || t == GameObjectType::Slope);
+
+        if (!isHazard && !isSolid) continue;
+
+        CCRect objRect = gObj->getObjectRect();
+        if (objRect.size.width <= 0.f || objRect.size.height <= 0.f) {
+            objRect = {oPos.x - 14.f, oPos.y - 14.f, 28.f, 28.f};
+        }
+        if (probe.intersectsRect(objRect)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Simula trayectoria segun el modo activo (Wave diagonal vs Cubo/Nave/Robot/Bola)
+bool trajectoryHitsDanger(PlayLayer* pl, PlayerObject* player, int ticks, bool holdingInput) {
+    if (!pl || !player || ticks <= 0) return false;
 
     auto pos = player->getPosition();
     float gravDir = player->m_isUpsideDown ? -1.0f : 1.0f;
     float speedX = static_cast<float>(player->m_playerSpeed) * 10.38f;
-    float velY = simulateJump ? (11.18f * gravDir) : static_cast<float>(player->m_yVelocity);
-    float gravity = -0.958f * gravDir;
     float dt = 1.0f / 240.0f;
 
     float simX = pos.x;
     float simY = pos.y;
 
+    if (player->m_isDart) {
+        // Fisica Wave: diagonal hacia arriba si mantiene clic, hacia abajo si suelta
+        float waveDir = (holdingInput ? 1.0f : -1.0f) * gravDir;
+        float speedY = speedX * waveDir;
+        for (int t = 1; t <= ticks; ++t) {
+            simX += speedX * (dt * 60.0f);
+            simY += speedY * (dt * 60.0f);
+            if (pointHitsObstacle(pl, simX, simY, 5.5f, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Fisica general (Cubo, Robot, Nave, UFO, Bola, Araña)
+    float velY = holdingInput ? (11.18f * gravDir) : static_cast<float>(player->m_yVelocity);
+    float gravity = -0.958f * gravDir;
+
     for (int t = 1; t <= ticks; ++t) {
         simX += speedX * (dt * 60.0f);
         velY += gravity * (dt * 60.0f);
         simY += velY * (dt * 60.0f);
-
-        for (auto* gObj : CCArrayExt<GameObject*>(pl->m_objects)) {
-            if (!gObj || gObj->m_isGroupDisabled) continue;
-            auto oPos = gObj->getPosition();
-            if (std::abs(oPos.x - simX) > 36.f || std::abs(oPos.y - simY) > 36.f) continue;
-
-            if (gObj->m_objectType == GameObjectType::Hazard) {
-                if (std::abs(oPos.x - simX) < 12.5f && std::abs(oPos.y - simY) < 12.5f) {
-                    return true;
-                }
-            }
+        if (pointHitsObstacle(pl, simX, simY, 9.5f, false)) {
+            return true;
         }
     }
     return false;
@@ -449,7 +480,7 @@ bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
             t == GameObjectType::DashRing ||
             t == GameObjectType::GravityDashRing) {
             auto oPos = gObj->getPosition();
-            if (std::abs(oPos.x - pos.x) < 22.0f && std::abs(oPos.y - pos.y) < 22.0f) {
+            if (std::abs(oPos.x - pos.x) < 24.0f && std::abs(oPos.y - pos.y) < 24.0f) {
                 return true;
             }
         }
@@ -459,9 +490,6 @@ bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
 
 } // namespace
 
-// ============================================================================
-// DETECCION DE TECLA A (ABRIR/CERRAR) Y TECLA C (ON/OFF INSTANTANEO)
-// ============================================================================
 class $modify(AetherKeyboardHook, CCKeyboardDispatcher) {
     bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat, double timestamp) {
         if (down && !repeat) {
@@ -502,9 +530,9 @@ class $modify(AetherPlayerHook, PlayerObject) {
 
         g_state.holdingP1 = true;
 
-        if (g_state.cfg.bufferTicks > 0 && trajectoryHitsHazard(pl, this, g_state.cfg.bufferTicks, true)) {
+        if (!this->m_isDart && g_state.cfg.bufferTicks > 0 && trajectoryHitsDanger(pl, this, g_state.cfg.bufferTicks, true)) {
             int safeWait = std::min(g_state.cfg.bufferTicks, 18);
-            if (!trajectoryHitsHazard(pl, this, safeWait, false)) {
+            if (!trajectoryHitsDanger(pl, this, safeWait, false)) {
                 g_state.pendingPress = true;
                 g_state.delayedPressTicks = g_state.cfg.bufferTicks;
                 g_state.initialHeldTicks = g_state.cfg.bufferTicks;
@@ -535,7 +563,7 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
         if (g_state.pendingPress) {
             g_state.delayedPressTicks--;
             int checkWindow = std::max(6, g_state.cfg.bufferTicks / 2);
-            bool safeToJumpNow = !trajectoryHitsHazard(this, m_player1, checkWindow, true);
+            bool safeToJumpNow = !trajectoryHitsDanger(this, m_player1, checkWindow, true);
             if (safeToJumpNow || g_state.delayedPressTicks <= 0) {
                 int savedByTicks = std::max(1, g_state.initialHeldTicks - g_state.delayedPressTicks);
                 float savedMs = (savedByTicks / 240.0f) * 1000.0f;
@@ -545,14 +573,43 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
                     m_player1->pushButton(PlayerButton::Jump);
                     g_state.isSimulating = false;
                     g_state.savedClicksCount++;
-                    pushLog(fmt::format("#{} Clic retenido por {}t ({:.0f}ms)", g_state.savedClicksCount, savedByTicks, savedMs));
+                    pushLog(fmt::format("#{} Retenido {}t ({:.0f}ms)", g_state.savedClicksCount, savedByTicks, savedMs));
                 }
             }
         }
 
-        // 2. Auto-Orb y Salto de Rescate
-        if (g_state.cfg.orbAssist && g_state.rescueCooldown == 0 && !g_state.pendingPress) {
-            bool isGroundMode = !m_player1->m_isShip && !m_player1->m_isDart && !m_player1->m_isBird && !m_player1->m_isSwing;
+        // 2. Evasion automatica para WAVE (evita chocar con rampas/estructuras arriba o abajo)
+        if (g_state.cfg.orbAssist && m_player1->m_isDart && g_state.cfg.bufferTicks > 0 && g_state.rescueCooldown == 0) {
+            int look = std::clamp(g_state.cfg.bufferTicks, 6, 40);
+            float savedMs = (look / 240.0f) * 1000.0f;
+
+            // Si vas subiendo (presionando) y chocas arriba, pero soltar te salva -> suelta automaticamente
+            if (g_state.holdingP1 && trajectoryHitsDanger(this, m_player1, look, true) &&
+                !trajectoryHitsDanger(this, m_player1, look, false)) {
+                g_state.isSimulating = true;
+                m_player1->releaseButton(PlayerButton::Jump);
+                g_state.isSimulating = false;
+                g_state.holdingP1 = false;
+                g_state.rescueCooldown = 14;
+                g_state.savedClicksCount++;
+                pushLog(fmt::format("#{} Wave bajo {}t ({:.0f}ms)", g_state.savedClicksCount, look, savedMs));
+            }
+            // Si vas bajando (sin presionar) y chocas abajo, pero subir te salva -> pulsa automaticamente
+            else if (!g_state.holdingP1 && trajectoryHitsDanger(this, m_player1, look, false) &&
+                     !trajectoryHitsDanger(this, m_player1, look, true)) {
+                g_state.isSimulating = true;
+                m_player1->pushButton(PlayerButton::Jump);
+                g_state.isSimulating = false;
+                g_state.holdingP1 = true;
+                g_state.rescueCooldown = 14;
+                g_state.savedClicksCount++;
+                pushLog(fmt::format("#{} Wave subio {}t ({:.0f}ms)", g_state.savedClicksCount, look, savedMs));
+            }
+        }
+
+        // 3. Auto-Orb y Salto de Rescate en suelo
+        if (g_state.cfg.orbAssist && g_state.rescueCooldown == 0 && !g_state.pendingPress && !m_player1->m_isDart) {
+            bool isGroundMode = !m_player1->m_isShip && !m_player1->m_isBird && !m_player1->m_isSwing;
             if (isGroundMode) {
                 if (g_state.holdingP1 && nearActivatableOrb(this, m_player1)) {
                     g_state.isSimulating = true;
@@ -560,33 +617,29 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
                     g_state.isSimulating = false;
                     g_state.rescueCooldown = 18;
                     g_state.savedClicksCount++;
-                    pushLog(fmt::format("#{} Orbe salvado (timing exacto)", g_state.savedClicksCount));
+                    pushLog(fmt::format("#{} Orbe activado", g_state.savedClicksCount));
                 } else if (m_player1->m_isOnGround && g_state.cfg.bufferTicks > 0) {
                     int look = std::clamp(g_state.cfg.bufferTicks, 6, 45);
-                    if (trajectoryHitsHazard(this, m_player1, look, false) &&
-                        !trajectoryHitsHazard(this, m_player1, look, true)) {
+                    if (trajectoryHitsDanger(this, m_player1, look, false) &&
+                        !trajectoryHitsDanger(this, m_player1, look, true)) {
                         float savedMs = (look / 240.0f) * 1000.0f;
                         g_state.isSimulating = true;
                         m_player1->pushButton(PlayerButton::Jump);
                         g_state.isSimulating = false;
                         g_state.rescueCooldown = 22;
                         g_state.savedClicksCount++;
-                        pushLog(fmt::format("#{} Salto rescate por {}t ({:.0f}ms)", g_state.savedClicksCount, look, savedMs));
+                        pushLog(fmt::format("#{} Rescate {}t ({:.0f}ms)", g_state.savedClicksCount, look, savedMs));
                     }
                 }
             }
         }
 
-        // 3. Straight-Fly regulable (0% - 100%)
-        if (g_state.cfg.straightFly && g_state.cfg.straightPercent > 0 &&
-            (m_player1->m_isShip || m_player1->m_isDart)) {
+        // 4. Straight-Fly regulable (solo en Nave para no interferir con la diagonal del Wave)
+        if (g_state.cfg.straightFly && g_state.cfg.straightPercent > 0 && m_player1->m_isShip) {
             double strength = g_state.cfg.straightPercent / 100.0;
             m_player1->m_yVelocity *= (1.0 - (0.14 * strength));
-
-            if (m_player1->m_isShip) {
-                float rot = m_player1->getRotation();
-                m_player1->setRotation(rot * static_cast<float>(1.0 - (0.22 * strength)));
-            }
+            float rot = m_player1->getRotation();
+            m_player1->setRotation(rot * static_cast<float>(1.0 - (0.22 * strength)));
         }
     }
 };
