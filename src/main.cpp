@@ -1,6 +1,6 @@
 #include <Geode/Geode.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
-#include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
 #include <algorithm>
@@ -14,11 +14,11 @@ namespace {
 
 struct ModConfig {
     bool enabled = true;
-    int bufferTicks = 14;
+    int bufferTicks = 16;
     bool bufferAssist = true;
     bool orbAssist = true;
     bool straightFly = true;
-    int straightPercent = 65;
+    int straightPercent = 70;
     bool pauseOnMenu = true;
 };
 
@@ -28,17 +28,13 @@ struct RuntimeState {
     bool isSimulating = false;
     bool holdingP1 = false;
 
-    // Buffer de clic anticipado (suelo / orbe)
     int queuedJumpTicks = 0;
     int initialQueuedTicks = 0;
-
-    // Coyote time (gracia al salir del borde sin saltar)
     int coyoteTicks = 0;
     bool jumpedSinceGrounded = false;
-
-    // Cooldowns y Straight-Fly
     int orbCooldown = 0;
     int savedCount = 0;
+
     double shipHoldY = 0.0;
     bool shipHoldActive = false;
 
@@ -67,11 +63,11 @@ void saveConfig() {
 void loadConfig() {
     auto* mod = Mod::get();
     g_state.cfg.enabled = mod->getSavedValue<bool>("enabled", true);
-    g_state.cfg.bufferTicks = std::clamp<int>(mod->getSavedValue<int64_t>("buffer-ticks", 14), 0, 30);
+    g_state.cfg.bufferTicks = std::clamp<int>(mod->getSavedValue<int64_t>("buffer-ticks", 16), 0, 36);
     g_state.cfg.bufferAssist = mod->getSavedValue<bool>("buffer-assist", true);
     g_state.cfg.orbAssist = mod->getSavedValue<bool>("orb-assist", true);
     g_state.cfg.straightFly = mod->getSavedValue<bool>("straight-fly", true);
-    g_state.cfg.straightPercent = std::clamp<int>(mod->getSavedValue<int64_t>("straight-percent", 65), 0, 100);
+    g_state.cfg.straightPercent = std::clamp<int>(mod->getSavedValue<int64_t>("straight-percent", 70), 0, 100);
 }
 
 class ToastBanner : public CCNode {
@@ -259,7 +255,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         closeBtn->setPosition({panelW - 14.f, panelH - 13.f});
         m_menu->addChild(closeBtn);
 
-        // FILA 1: ACTIVO / APAGADO [C]
         ccColor3B stateFill = g_state.cfg.enabled ? ccColor3B{42, 22, 64} : ccColor3B{44, 18, 24};
         ccColor3B stateBorder = g_state.cfg.enabled ? accent : ccColor3B{235, 64, 82};
 
@@ -273,7 +268,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         toggleBtn->setPosition({panelW / 2.f, panelH - 41.f});
         m_menu->addChild(toggleBtn);
 
-        // FILA 2: VENTANA DE BUFFER (0 - 30 TICKS)
         float row2Y = panelH - 68.f;
         float msDelay = (g_state.cfg.bufferTicks / 240.0f) * 1000.0f;
         std::string tickTxt = fmt::format("BUFFER: {}t ({:.0f}ms)", g_state.cfg.bufferTicks, msDelay);
@@ -299,7 +293,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         plus5->setPosition({panelW - 22.f, row2Y});
         m_menu->addChild(plus5);
 
-        // FILA 3: CLICK BUFFER Y AUTO-ORB INDEPENDIENTES
         float row3Y = panelH - 93.f;
         auto* bufBtn = makeBtn(
             g_state.cfg.bufferAssist ? "CLICK BUFFER: ON" : "CLICK BUFFER: OFF",
@@ -321,7 +314,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         orbBtn->setPosition({panelW - 81.f, row3Y});
         m_menu->addChild(orbBtn);
 
-        // FILA 4: STRAIGHT-FLY REGULABLE (0% - 100%)
         float row4Y = panelH - 117.f;
         auto* straightBtn = makeBtn(
             g_state.cfg.straightFly ? fmt::format("STRAIGHT-FLY: {}%", g_state.cfg.straightPercent) : "STRAIGHT-FLY: OFF",
@@ -341,7 +333,6 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         sfUp->setPosition({panelW - 32.f, row4Y});
         m_menu->addChild(sfUp);
 
-        // FILA 5: CONSOLA DE ASISTENCIA REAL
         auto* logBox = CCLayerColor::create({8, 7, 14, 215}, panelW - 20.f, 96.f);
         logBox->setPosition({10.f, 8.f});
         m_container->addChild(logBox, 1);
@@ -382,7 +373,7 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
     }
 
     void adjustTicks(int delta) {
-        g_state.cfg.bufferTicks = std::clamp(g_state.cfg.bufferTicks + delta, 0, 30);
+        g_state.cfg.bufferTicks = std::clamp(g_state.cfg.bufferTicks + delta, 0, 36);
         saveConfig();
         rebuildUI();
     }
@@ -447,9 +438,8 @@ bool isGroundJumpVehicle(PlayerObject* p) {
     return !p->m_isShip && !p->m_isDart && !p->m_isBird && !p->m_isSwing;
 }
 
-// Busca orbes activos cercanos usando el std::vector de m_sections en GD 2.2091
-bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
-    if (!pl || !player) return false;
+bool nearActivatableOrb(GJBaseGameLayer* game, PlayerObject* player) {
+    if (!game || !player) return false;
     auto pos = player->getPosition();
 
     auto isOrbObj = [&](GameObject* gObj) -> bool {
@@ -463,18 +453,18 @@ bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
             t == GameObjectType::DashRing ||
             t == GameObjectType::GravityDashRing) {
             auto oPos = gObj->getPosition();
-            if (std::abs(oPos.x - pos.x) <= 21.0f && std::abs(oPos.y - pos.y) <= 21.0f) {
+            if (std::abs(oPos.x - pos.x) <= 23.0f && std::abs(oPos.y - pos.y) <= 23.0f) {
                 return true;
             }
         }
         return false;
     };
 
-    if (!pl->m_sections.empty()) {
+    if (!game->m_sections.empty()) {
         int secIdx = std::max(0, static_cast<int>(pos.x / 100.0f));
-        int totalSecs = static_cast<int>(pl->m_sections.size());
+        int totalSecs = static_cast<int>(game->m_sections.size());
         for (int s = std::max(0, secIdx - 1); s <= std::min(totalSecs - 1, secIdx + 1); ++s) {
-            auto* subVec = pl->m_sections[s];
+            auto* subVec = game->m_sections[s];
             if (!subVec) continue;
             for (auto* innerVec : *subVec) {
                 if (!innerVec) continue;
@@ -483,8 +473,8 @@ bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
                 }
             }
         }
-    } else if (pl->m_objects) {
-        for (auto* gObj : CCArrayExt<GameObject*>(pl->m_objects)) {
+    } else if (game->m_objects) {
+        for (auto* gObj : CCArrayExt<GameObject*>(game->m_objects)) {
             if (isOrbObj(gObj)) return true;
         }
     }
@@ -518,88 +508,67 @@ class $modify(AetherKeyboardHook, CCKeyboardDispatcher) {
     }
 };
 
-class $modify(AetherPlayerHook, PlayerObject) {
-    void pushButton(PlayerButton btn) {
-        if (!g_state.cfg.enabled || g_state.isSimulating || btn != PlayerButton::Jump) {
-            PlayerObject::pushButton(btn);
+// Hook real de entrada en GD 2.2091 (captura Mouse, Espacio y Flecha Arriba)
+class $modify(AetherBaseGameHook, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (!g_state.cfg.enabled || g_state.isSimulating || !isPlayer1 || button != 1 || !m_player1) {
+            GJBaseGameLayer::handleButton(down, button, isPlayer1);
             return;
         }
 
-        auto* pl = PlayLayer::get();
-        if (!pl || this != pl->m_player1) {
-            PlayerObject::pushButton(btn);
-            return;
-        }
+        if (down) {
+            g_state.holdingP1 = true;
 
-        g_state.holdingP1 = true;
+            if (m_player1->m_isShip) {
+                g_state.shipHoldY = m_player1->getPositionY();
+                g_state.shipHoldActive = true;
+            }
 
-        if (this->m_isShip) {
-            g_state.shipHoldY = this->getPositionY();
-            g_state.shipHoldActive = true;
-        }
-
-        // Solo actua en vehiculos terrestres de salto (Cubo, Robot, Bola, Arana)
-        // En Wave, Nave, UFO y Swing el clic pasa directo al 100% sin tocarlo
-        if (g_state.cfg.bufferAssist && isGroundJumpVehicle(this)) {
-            if (this->m_isOnGround) {
-                g_state.jumpedSinceGrounded = true;
-                g_state.coyoteTicks = 0;
-            } else {
-                // 1. COYOTE-TIME: Si saliste del borde hace <= 8 ticks sin haber saltado, te deja saltar ahora
-                if (!g_state.jumpedSinceGrounded && g_state.coyoteTicks > 0) {
-                    int lateTicks = 9 - g_state.coyoteTicks;
-                    g_state.coyoteTicks = 0;
+            if (g_state.cfg.bufferAssist && isGroundJumpVehicle(m_player1)) {
+                if (m_player1->m_isOnGround) {
                     g_state.jumpedSinceGrounded = true;
+                    g_state.coyoteTicks = 0;
+                } else {
+                    // 1. COYOTE-TIME (hasta 10 ticks despues de dejar el borde)
+                    if (!g_state.jumpedSinceGrounded && g_state.coyoteTicks > 0) {
+                        int lateTicks = 11 - g_state.coyoteTicks;
+                        g_state.coyoteTicks = 0;
+                        g_state.jumpedSinceGrounded = true;
 
-                    float gravDir = this->m_isUpsideDown ? -1.0f : 1.0f;
-                    this->m_yVelocity = 11.18 * gravDir;
-                    g_state.savedCount++;
-                    pushLog(fmt::format("#{} Coyote borde (+{}t)", g_state.savedCount, lateTicks));
-                    return;
-                }
+                        float gravDir = m_player1->m_isUpsideDown ? -1.0f : 1.0f;
+                        m_player1->m_yVelocity = 11.18 * gravDir;
+                        g_state.savedCount++;
+                        pushLog(fmt::format("#{} Coyote borde (+{}t)", g_state.savedCount, lateTicks));
+                        return;
+                    }
 
-                // 2. INPUT BUFFER: Pulsaste en el aire antes de aterrizar o antes de tocar el orbe.
-                // Guardamos tu clic para dispararlo en el primer tick exacto en que toques el suelo o el orbe.
-                if (g_state.cfg.bufferTicks > 0 && !nearActivatableOrb(pl, this)) {
-                    g_state.queuedJumpTicks = g_state.cfg.bufferTicks;
-                    g_state.initialQueuedTicks = g_state.cfg.bufferTicks;
+                    // 2. INPUT BUFFER: Guarda tu clic anticipado para soltarlo al tocar suelo u orbe
+                    if (g_state.cfg.bufferTicks > 0 && !nearActivatableOrb(this, m_player1)) {
+                        g_state.queuedJumpTicks = g_state.cfg.bufferTicks;
+                        g_state.initialQueuedTicks = g_state.cfg.bufferTicks;
+                    }
                 }
             }
-        }
-
-        PlayerObject::pushButton(btn);
-    }
-
-    void releaseButton(PlayerButton btn) {
-        if (btn == PlayerButton::Jump && !g_state.isSimulating) {
+        } else {
             g_state.holdingP1 = false;
             g_state.shipHoldActive = false;
         }
-        PlayerObject::releaseButton(btn);
-    }
-};
 
-class $modify(AetherPlayLayerHook, PlayLayer) {
-    void resetLevel() {
-        g_state.queuedJumpTicks = 0;
-        g_state.coyoteTicks = 0;
-        g_state.jumpedSinceGrounded = false;
-        g_state.orbCooldown = 0;
-        PlayLayer::resetLevel();
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 
-    void postUpdate(float dt) {
-        PlayLayer::postUpdate(dt);
+    // Corre exactamente a 240 TPS con el motor de fisica
+    void processCommands(float dt) {
+        GJBaseGameLayer::processCommands(dt);
 
-        if (!g_state.cfg.enabled || !m_player1 || m_isPaused) return;
+        if (!g_state.cfg.enabled || !m_player1) return;
         if (g_state.orbCooldown > 0) g_state.orbCooldown--;
 
         bool isGroundVeh = isGroundJumpVehicle(m_player1);
 
-        // Actualizacion de estado suelo / coyote-time
         if (isGroundVeh) {
             if (m_player1->m_isOnGround) {
-                g_state.coyoteTicks = 8;
+                g_state.coyoteTicks = 10;
                 g_state.jumpedSinceGrounded = false;
             } else if (g_state.coyoteTicks > 0) {
                 g_state.coyoteTicks--;
@@ -609,7 +578,7 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
             g_state.coyoteTicks = 0;
         }
 
-        // 1. CLICK BUFFER: Dispara el clic anticipado justo en el tick en que aterrizas o entras al orbe
+        // 1. CLICK BUFFER: Dispara el clic en el primer tick exacto en que aterrizas o tocas orbe
         if (g_state.cfg.bufferAssist && isGroundVeh && g_state.queuedJumpTicks > 0) {
             bool hitOrb = nearActivatableOrb(this, m_player1) && g_state.orbCooldown == 0;
             bool landed = m_player1->m_isOnGround;
@@ -623,7 +592,7 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
                 if (landed) g_state.jumpedSinceGrounded = true;
 
                 g_state.isSimulating = true;
-                m_player1->pushButton(PlayerButton::Jump);
+                this->handleButton(true, 1, true);
                 g_state.isSimulating = false;
 
                 g_state.savedCount++;
@@ -638,30 +607,40 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
             }
         }
 
-        // 2. AUTO-ORB: Si mantienes el boton presionado encima de un orbe en el aire, lo activa en su centro
+        // 2. AUTO-ORB: Si mantienes presionado encima de un orbe en el aire, lo activa al instante
         if (g_state.cfg.orbAssist && isGroundVeh && g_state.orbCooldown == 0 &&
             g_state.holdingP1 && !m_player1->m_isOnGround && g_state.queuedJumpTicks == 0) {
             if (nearActivatableOrb(this, m_player1)) {
                 g_state.orbCooldown = 26;
                 g_state.isSimulating = true;
-                m_player1->pushButton(PlayerButton::Jump);
+                this->handleButton(true, 1, true);
                 g_state.isSimulating = false;
                 g_state.savedCount++;
                 pushLog(fmt::format("#{} Auto-Orb activado", g_state.savedCount));
             }
         }
 
-        // 3. STRAIGHT-FLY en Nave
+        // 3. STRAIGHT-FLY en Nave a 240 TPS reales
         if (g_state.cfg.straightFly && g_state.cfg.straightPercent > 0 && m_player1->m_isShip) {
             double strength = g_state.cfg.straightPercent / 100.0;
             if (g_state.shipHoldActive) {
                 double errY = g_state.shipHoldY - m_player1->getPositionY();
-                double targetVy = std::clamp(errY * 0.25, -4.5, 4.5);
-                m_player1->m_yVelocity = m_player1->m_yVelocity * (1.0 - 0.12 * strength) + targetVy * (0.12 * strength);
+                double targetVy = std::clamp(errY * 0.28, -4.5, 4.5);
+                m_player1->m_yVelocity = m_player1->m_yVelocity * (1.0 - 0.14 * strength) + targetVy * (0.14 * strength);
             }
             float rot = m_player1->getRotation();
-            m_player1->setRotation(rot * static_cast<float>(1.0 - (0.14 * strength)));
+            m_player1->setRotation(rot * static_cast<float>(1.0 - (0.15 * strength)));
         }
+    }
+};
+
+class $modify(AetherPlayLayerHook, PlayLayer) {
+    void resetLevel() {
+        g_state.queuedJumpTicks = 0;
+        g_state.coyoteTicks = 0;
+        g_state.jumpedSinceGrounded = false;
+        g_state.orbCooldown = 0;
+        PlayLayer::resetLevel();
     }
 };
 
