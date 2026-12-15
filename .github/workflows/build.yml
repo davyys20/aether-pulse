@@ -7,7 +7,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -27,3 +27,10 @@ jobs:
         with:
           name: AetherPulse-Windows-2.2091
           path: build/*.geode
+
+      - name: Publicar en Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: AetherPulse v1.0.0 (GD 2.2091)
+          files: build/*.geode
