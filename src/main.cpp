@@ -552,7 +552,7 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
 
         // 2. Auto-Orb y Salto de Rescate
         if (g_state.cfg.orbAssist && g_state.rescueCooldown == 0 && !g_state.pendingPress) {
-            bool isGroundMode = !m_player1->m_isShip && !m_player1->m_isDart && !m_player1->m_isUFO && !m_player1->m_isSwing;
+            bool isGroundMode = !m_player1->m_isShip && !m_player1->m_isDart && !m_player1->m_isBird && !m_player1->m_isSwing;
             if (isGroundMode) {
                 if (g_state.holdingP1 && nearActivatableOrb(this, m_player1)) {
                     g_state.isSimulating = true;
