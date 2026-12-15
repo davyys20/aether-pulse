@@ -1,0 +1,85 @@
+{
+  "geode": "5.11.2",
+  "gd": {
+    "win": "2.2091",
+    "mac": "2.2091",
+    "android": "2.2091",
+    "ios": "2.2091"
+  },
+  "id": "davyys20.aetherpulse",
+  "name": "AetherPulse",
+  "version": "1.0.0",
+  "developer": "davyys20",
+  "description": "Asistente predictivo de inputs y straight-fly con interfaz personalizable en tiempo real.",
+  "tags": [
+    "gameplay",
+    "utility"
+  ],
+  "settings": {
+    "controls-title": {
+      "type": "title",
+      "name": "Controles Rapidos",
+      "description": "Atajos de teclado para abrir el panel y alternar el mod"
+    },
+    "keybind-menu": {
+      "type": "keybind",
+      "name": "Abrir / Cerrar Interfaz",
+      "description": "Muestra u oculta el panel flotante en pantalla",
+      "category": "universal",
+      "default": [
+        "Shift"
+      ],
+      "platforms": [
+        "win",
+        "mac"
+      ]
+    },
+    "keybind-toggle": {
+      "type": "keybind",
+      "name": "Activar / Desactivar Instantaneo",
+      "description": "Enciende o apaga la asistencia al instante",
+      "category": "gameplay",
+      "default": [
+        "C"
+      ],
+      "platforms": [
+        "win",
+        "mac"
+      ]
+    },
+    "ui-title": {
+      "type": "title",
+      "name": "Personalizacion Visual",
+      "description": "Colores, escala y transparencia del panel"
+    },
+    "accent-color": {
+      "type": "color",
+      "name": "Color Principal (Neon)",
+      "description": "Color de bordes, botones activos y barras",
+      "default": "#9D4EDD"
+    },
+    "surface-color": {
+      "type": "color",
+      "name": "Color de Fondo",
+      "description": "Color base del panel flotante",
+      "default": "#0F0C18"
+    },
+    "panel-opacity": {
+      "type": "int",
+      "name": "Opacidad del Panel",
+      "description": "Transparencia del fondo (120 a 255)",
+      "default": 230,
+      "min": 120,
+      "max": 255
+    },
+    "panel-scale": {
+      "type": "float",
+      "name": "Escala de Interfaz",
+      "description": "Tamano general del menu flotante",
+      "default": 1.0,
+      "min": 0.7,
+      "max": 1.4,
+      "step": 0.05
+    }
+  }
+}
