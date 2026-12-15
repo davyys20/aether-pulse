@@ -84,9 +84,6 @@ float getPanelScale() {
     );
 }
 
-// ============================================================================
-// BANNER INSTANTANEO AL PULSAR TECLA C
-// ============================================================================
 class ToastBanner : public CCNode {
 public:
     static ToastBanner* create(std::string const& title, bool active) {
@@ -150,9 +147,6 @@ void showInstantToast(std::string const& text, bool active) {
     }
 }
 
-// ============================================================================
-// PANEL FLOTANTE PERSONALIZABLE (TECLA MAYUS / SHIFT)
-// ============================================================================
 class AetherOverlay : public CCLayer {
 protected:
     CCNode* m_container = nullptr;
@@ -280,3 +274,4 @@ public:
         title->setAnchorPoint({0.f, 0.5f});
         title->setPosition({14.f, panelH - 18.f});
         title->setColor(accent);
+        m_container->addChild(title, 4);
