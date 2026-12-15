@@ -558,8 +558,8 @@ class $modify(AetherBaseGameHook, GJBaseGameLayer) {
     }
 
     // Corre exactamente a 240 TPS con el motor de fisica
-    void processCommands(float dt) {
-        GJBaseGameLayer::processCommands(dt);
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
 
         if (!g_state.cfg.enabled || !m_player1) return;
         if (g_state.orbCooldown > 0) g_state.orbCooldown--;
