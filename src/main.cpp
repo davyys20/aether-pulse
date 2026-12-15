@@ -447,7 +447,7 @@ bool isGroundJumpVehicle(PlayerObject* p) {
     return !p->m_isShip && !p->m_isDart && !p->m_isBird && !p->m_isSwing;
 }
 
-// Busca orbes activos cercanos usando las secciones reales de PlayLayer (m_sections) y m_objects
+// Busca orbes activos cercanos usando el std::vector de m_sections en GD 2.2091
 bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
     if (!pl || !player) return false;
     auto pos = player->getPosition();
@@ -470,12 +470,15 @@ bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
         return false;
     };
 
-    if (pl->m_sections) {
+    if (!pl->m_sections.empty()) {
         int secIdx = std::max(0, static_cast<int>(pos.x / 100.0f));
-        int totalSecs = static_cast<int>(pl->m_sections->count());
+        int totalSecs = static_cast<int>(pl->m_sections.size());
         for (int s = std::max(0, secIdx - 1); s <= std::min(totalSecs - 1, secIdx + 1); ++s) {
-            if (auto* secArr = static_cast<CCArray*>(pl->m_sections->objectAtIndex(s))) {
-                for (auto* gObj : CCArrayExt<GameObject*>(secArr)) {
+            auto* subVec = pl->m_sections[s];
+            if (!subVec) continue;
+            for (auto* innerVec : *subVec) {
+                if (!innerVec) continue;
+                for (auto* gObj : *innerVec) {
                     if (isOrbObj(gObj)) return true;
                 }
             }
