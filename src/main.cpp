@@ -24,15 +24,13 @@ struct ModConfig {
 struct RuntimeState {
     ModConfig cfg;
     bool menuOpen = false;
-    bool wasPausedBeforeMenu = false;
     bool isSimulating = false;
     bool holdingP1 = false;
     int delayedPressTicks = 0;
+    int initialHeldTicks = 0;
     bool pendingPress = false;
     int rescueCooldown = 0;
     int savedClicksCount = 0;
-    double targetShipY = 0.0;
-    bool hasTargetShipY = false;
     std::deque<std::string> recentLogs;
 };
 
@@ -40,7 +38,7 @@ RuntimeState g_state;
 
 void pushLog(std::string const& msg) {
     g_state.recentLogs.push_front(msg);
-    if (g_state.recentLogs.size() > 6) {
+    if (g_state.recentLogs.size() > 5) {
         g_state.recentLogs.pop_back();
     }
 }
@@ -63,27 +61,6 @@ void loadConfig() {
     g_state.cfg.straightPercent = std::clamp<int>(mod->getSavedValue<int64_t>("straight-percent", 75), 0, 100);
 }
 
-ccColor3B getAccentColor() {
-    return Mod::get()->getSettingValue<ccColor3B>("accent-color");
-}
-
-ccColor3B getSurfaceColor() {
-    return Mod::get()->getSettingValue<ccColor3B>("surface-color");
-}
-
-GLubyte getPanelOpacity() {
-    return static_cast<GLubyte>(std::clamp<int64_t>(
-        Mod::get()->getSettingValue<int64_t>("panel-opacity"), 120, 255
-    ));
-}
-
-float getPanelScale() {
-    return std::clamp<float>(
-        static_cast<float>(Mod::get()->getSettingValue<double>("panel-scale")),
-        0.7f, 1.4f
-    );
-}
-
 class ToastBanner : public CCNode {
 public:
     static ToastBanner* create(std::string const& title, bool active) {
@@ -100,35 +77,31 @@ public:
         if (!CCNode::init()) return false;
 
         auto winSize = CCDirector::get()->getWinSize();
-        float w = 230.f;
-        float h = 34.f;
+        float w = 185.f;
+        float h = 26.f;
         this->setContentSize({w, h});
         this->setAnchorPoint({0.5f, 0.5f});
-        this->setPosition({winSize.width / 2.f, winSize.height - 28.f});
+        this->setPosition({winSize.width / 2.f, winSize.height - 22.f});
 
-        auto accent = active ? getAccentColor() : ccColor3B{235, 64, 82};
-        auto surface = getSurfaceColor();
+        ccColor3B accent = active ? ccColor3B{157, 78, 221} : ccColor3B{235, 64, 82};
 
-        auto* bg = CCLayerColor::create({surface.r, surface.g, surface.b, 240}, w, h);
+        auto* bg = CCLayerColor::create({12, 10, 20, 235}, w, h);
         this->addChild(bg);
 
         auto* border = CCDrawNode::create();
         CCPoint rect[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
-        border->drawPolygon(rect, 4, {0, 0, 0, 0}, 1.5f, ccc4FFromccc3B(accent));
+        border->drawPolygon(rect, 4, {0, 0, 0, 0}, 1.3f, ccc4FFromccc3B(accent));
         this->addChild(border, 2);
 
-        auto* bar = CCLayerColor::create({accent.r, accent.g, accent.b, 255}, 5.f, h);
-        this->addChild(bar, 3);
-
         auto* label = CCLabelBMFont::create(title.c_str(), "bigFont.fnt");
-        label->setScale(0.36f);
-        label->setPosition({w / 2.f + 3.f, h / 2.f});
+        label->setScale(0.30f);
+        label->setPosition({w / 2.f, h / 2.f});
         label->setColor({245, 242, 255});
-        this->addChild(label, 4);
+        this->addChild(label, 3);
 
         this->runAction(CCSequence::create(
-            CCDelayTime::create(1.1f),
-            CCFadeOut::create(0.35f),
+            CCDelayTime::create(0.9f),
+            CCFadeOut::create(0.3f),
             CCRemoveSelf::create(),
             nullptr
         ));
@@ -189,11 +162,8 @@ public:
         this->setVisible(open);
 
         if (auto* pl = PlayLayer::get()) {
-            if (open) {
-                g_state.wasPausedBeforeMenu = pl->m_isPaused;
-                if (g_state.cfg.pauseOnMenu && !pl->m_isPaused) {
-                    pl->pauseGame(false);
-                }
+            if (open && g_state.cfg.pauseOnMenu && !pl->m_isPaused) {
+                pl->pauseGame(false);
             }
         }
         if (open) {
@@ -201,7 +171,7 @@ public:
         }
     }
 
-    CCMenuItemSpriteExtra* makePillButton(
+    CCMenuItemSpriteExtra* makeBtn(
         std::string const& text,
         CCSize size,
         ccColor3B fill,
@@ -216,11 +186,11 @@ public:
 
         auto* border = CCDrawNode::create();
         CCPoint pts[4] = {{0, 0}, {size.width, 0}, {size.width, size.height}, {0, size.height}};
-        border->drawPolygon(pts, 4, {0, 0, 0, 0}, 1.3f, ccc4FFromccc3B(borderCol));
+        border->drawPolygon(pts, 4, {0, 0, 0, 0}, 1.2f, ccc4FFromccc3B(borderCol));
         node->addChild(border, 2);
 
         auto* lbl = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-        lbl->setScale(0.32f);
+        lbl->setScale(0.28f);
         lbl->setPosition({size.width / 2.f, size.height / 2.f});
         lbl->setColor({245, 242, 255});
         node->addChild(lbl, 3);
@@ -234,172 +204,128 @@ public:
         this->removeAllChildren();
 
         auto winSize = CCDirector::get()->getWinSize();
-        float panelW = 450.f;
-        float panelH = 292.f;
+        float panelW = 310.f;
+        float panelH = 196.f;
 
-        auto* dim = CCLayerColor::create({5, 4, 10, 130}, winSize.width, winSize.height);
+        auto* dim = CCLayerColor::create({5, 4, 10, 110}, winSize.width, winSize.height);
         this->addChild(dim, 0);
 
         m_container = CCNode::create();
         m_container->setContentSize({panelW, panelH});
         m_container->setAnchorPoint({0.5f, 0.5f});
         m_container->setPosition({winSize.width / 2.f, winSize.height / 2.f});
-        m_container->setScale(getPanelScale());
         this->addChild(m_container, 2);
 
-        auto accent = getAccentColor();
-        auto surface = getSurfaceColor();
-        auto alpha = getPanelOpacity();
+        ccColor3B accent = {157, 78, 221};
+        ccColor3B surface = {13, 11, 22};
 
-        auto* card = CCLayerColor::create({surface.r, surface.g, surface.b, alpha}, panelW, panelH);
+        auto* card = CCLayerColor::create({surface.r, surface.g, surface.b, 240}, panelW, panelH);
         m_container->addChild(card, 0);
 
-        auto* header = CCLayerColor::create({
-            static_cast<GLubyte>(std::min(255, surface.r + 16)),
-            static_cast<GLubyte>(std::min(255, surface.g + 12)),
-            static_cast<GLubyte>(std::min(255, surface.b + 26)),
-            255
-        }, panelW, 36.f);
-        header->setPosition({0.f, panelH - 36.f});
+        auto* header = CCLayerColor::create({24, 18, 40, 255}, panelW, 26.f);
+        header->setPosition({0.f, panelH - 26.f});
         m_container->addChild(header, 1);
 
         auto* frame = CCDrawNode::create();
         CCPoint box[4] = {{0, 0}, {panelW, 0}, {panelW, panelH}, {0, panelH}};
-        frame->drawPolygon(box, 4, {0, 0, 0, 0}, 2.0f, ccc4FFromccc3B(accent));
-        frame->drawSegment({0.f, panelH - 36.f}, {panelW, panelH - 36.f}, 1.2f, ccc4FFromccc3B(accent));
+        frame->drawPolygon(box, 4, {0, 0, 0, 0}, 1.6f, ccc4FFromccc3B(accent));
+        frame->drawSegment({0.f, panelH - 26.f}, {panelW, panelH - 26.f}, 1.0f, ccc4FFromccc3B(accent));
         m_container->addChild(frame, 3);
 
-        auto* title = CCLabelBMFont::create("AETHERPULSE // 2.2091", "bigFont.fnt");
-        title->setScale(0.42f);
+        auto* title = CCLabelBMFont::create("AETHERPULSE [A]", "bigFont.fnt");
+        title->setScale(0.32f);
         title->setAnchorPoint({0.f, 0.5f});
-        title->setPosition({14.f, panelH - 18.f});
+        title->setPosition({10.f, panelH - 13.f});
         title->setColor(accent);
         m_container->addChild(title, 4);
-auto* hint = CCLabelBMFont::create("[SHIFT] MENU   [C] ON/OFF", "goldFont.fnt");
-        hint->setScale(0.32f);
-        hint->setAnchorPoint({1.f, 0.5f});
-        hint->setPosition({panelW - 44.f, panelH - 18.f});
-        m_container->addChild(hint, 4);
 
         m_menu = CCMenu::create();
         m_menu->setPosition({0.f, 0.f});
         m_container->addChild(m_menu, 5);
-
-        auto* closeBtn = makePillButton("X", {26.f, 24.f}, {45, 18, 28}, {235, 64, 82}, menu_selector(AetherOverlay::onClose));
-        closeBtn->setPosition({panelW - 20.f, panelH - 18.f});
+auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_selector(AetherOverlay::onClose));
+        closeBtn->setPosition({panelW - 14.f, panelH - 13.f});
         m_menu->addChild(closeBtn);
 
-        ccColor3B stateFill = g_state.cfg.enabled
-            ? ccColor3B{static_cast<GLubyte>(accent.r / 3), static_cast<GLubyte>(accent.g / 3), static_cast<GLubyte>(accent.b / 3)}
-            : ccColor3B{40, 20, 26};
+        // FILA 1: ESTADO GENERAL [C]
+        ccColor3B stateFill = g_state.cfg.enabled ? ccColor3B{42, 22, 64} : ccColor3B{44, 18, 24};
         ccColor3B stateBorder = g_state.cfg.enabled ? accent : ccColor3B{235, 64, 82};
 
-        auto* toggleBtn = makePillButton(
-            g_state.cfg.enabled ? "SISTEMA: ACTIVADO (TECLA C)" : "SISTEMA: DESACTIVADO (TECLA C)",
-            {panelW - 28.f, 26.f},
+        auto* toggleBtn = makeBtn(
+            g_state.cfg.enabled ? "ACTIVO [C]" : "APAGADO [C]",
+            {panelW - 20.f, 20.f},
             stateFill,
             stateBorder,
             menu_selector(AetherOverlay::onToggleSystem)
         );
-        toggleBtn->setPosition({panelW / 2.f, panelH - 56.f});
+        toggleBtn->setPosition({panelW / 2.f, panelH - 41.f});
         m_menu->addChild(toggleBtn);
 
-        // FILA 2: PREDICCION EN TICKS REALES (0 - 60)
-        float row2Y = panelH - 92.f;
+        // FILA 2: TICKS REALES (0 - 60)
+        float row2Y = panelH - 68.f;
         float msDelay = (g_state.cfg.bufferTicks / 240.0f) * 1000.0f;
-        std::string tickTxt = fmt::format("TICKS: {} ({:.0f} ms)", g_state.cfg.bufferTicks, msDelay);
+        std::string tickTxt = fmt::format("TICKS: {} ({:.0f}ms)", g_state.cfg.bufferTicks, msDelay);
         auto* ticksLabel = CCLabelBMFont::create(tickTxt.c_str(), "bigFont.fnt");
-        ticksLabel->setScale(0.35f);
+        ticksLabel->setScale(0.28f);
         ticksLabel->setAnchorPoint({0.f, 0.5f});
-        ticksLabel->setPosition({16.f, row2Y});
+        ticksLabel->setPosition({10.f, row2Y});
         m_container->addChild(ticksLabel, 4);
 
-        auto* minus5 = makePillButton("-5", {34.f, 22.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onTicksMinus5));
-        minus5->setPosition({panelW - 134.f, row2Y});
+        auto* minus5 = makeBtn("-5", {26.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksMinus5));
+        minus5->setPosition({panelW - 102.f, row2Y});
         m_menu->addChild(minus5);
 
-        auto* minus1 = makePillButton("-1", {30.f, 22.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onTicksMinus1));
-        minus1->setPosition({panelW - 98.f, row2Y});
+        auto* minus1 = makeBtn("-1", {24.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksMinus1));
+        minus1->setPosition({panelW - 74.f, row2Y});
         m_menu->addChild(minus1);
 
-        auto* plus1 = makePillButton("+1", {30.f, 22.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onTicksPlus1));
-        plus1->setPosition({panelW - 64.f, row2Y});
+        auto* plus1 = makeBtn("+1", {24.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksPlus1));
+        plus1->setPosition({panelW - 48.f, row2Y});
         m_menu->addChild(plus1);
 
-        auto* plus5 = makePillButton("+5", {34.f, 22.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onTicksPlus5));
-        plus5->setPosition({panelW - 28.f, row2Y});
+        auto* plus5 = makeBtn("+5", {26.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksPlus5));
+        plus5->setPosition({panelW - 20.f, row2Y});
         m_menu->addChild(plus5);
 
-        // FILA 3: STRAIGHT-FLY REGULABLE (ON/OFF + -10% / +10%)
-        float row3Y = panelH - 126.f;
-        auto* straightBtn = makePillButton(
-            g_state.cfg.straightFly
-                ? fmt::format("STRAIGHT-FLY: {}%", g_state.cfg.straightPercent)
-                : "STRAIGHT-FLY: OFF",
-            {175.f, 23.f},
-            g_state.cfg.straightFly ? ccColor3B{28, 22, 46} : ccColor3B{25, 22, 32},
-            g_state.cfg.straightFly ? accent : ccColor3B{90, 90, 110},
+        // FILA 3: STRAIGHT-FLY + ORB/RESCATE
+        float row3Y = panelH - 94.f;
+        auto* straightBtn = makeBtn(
+            g_state.cfg.straightFly ? fmt::format("SF: {}%", g_state.cfg.straightPercent) : "SF: OFF",
+            {82.f, 19.f},
+            g_state.cfg.straightFly ? ccColor3B{28, 22, 46} : ccColor3B{24, 21, 30},
+            g_state.cfg.straightFly ? accent : ccColor3B{85, 85, 105},
             menu_selector(AetherOverlay::onToggleStraight)
         );
-        straightBtn->setPosition({102.f, row3Y});
+        straightBtn->setPosition({51.f, row3Y});
         m_menu->addChild(straightBtn);
 
-        auto* sfDown = makePillButton("-10%", {42.f, 23.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onStraightDown));
-        sfDown->setPosition({216.f, row3Y});
+        auto* sfDown = makeBtn("-10", {28.f, 19.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onStraightDown));
+        sfDown->setPosition({110.f, row3Y});
         m_menu->addChild(sfDown);
 
-        auto* sfUp = makePillButton("+10%", {42.f, 23.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onStraightUp));
-        sfUp->setPosition({262.f, row3Y});
+        auto* sfUp = makeBtn("+10", {28.f, 19.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onStraightUp));
+        sfUp->setPosition({141.f, row3Y});
         m_menu->addChild(sfUp);
 
-        auto* orbBtn = makePillButton(
-            g_state.cfg.orbAssist ? "AUTO-ORB: ON" : "AUTO-ORB: OFF",
-            {146.f, 23.f},
-            g_state.cfg.orbAssist ? ccColor3B{28, 22, 46} : ccColor3B{25, 22, 32},
-            g_state.cfg.orbAssist ? accent : ccColor3B{90, 90, 110},
+        auto* orbBtn = makeBtn(
+            g_state.cfg.orbAssist ? "RESCATE/ORB: ON" : "RESCATE/ORB: OFF",
+            {136.f, 19.f},
+            g_state.cfg.orbAssist ? ccColor3B{28, 22, 46} : ccColor3B{24, 21, 30},
+            g_state.cfg.orbAssist ? accent : ccColor3B{85, 85, 105},
             menu_selector(AetherOverlay::onToggleOrb)
         );
-        orbBtn->setPosition({panelW - 87.f, row3Y});
+        orbBtn->setPosition({panelW - 78.f, row3Y});
         m_menu->addChild(orbBtn);
 
-        // FILA 4: TEMAS
-        float row4Y = panelH - 160.f;
-        auto* themeTitle = CCLabelBMFont::create("TEMA:", "bigFont.fnt");
-        themeTitle->setScale(0.32f);
-        themeTitle->setAnchorPoint({0.f, 0.5f});
-        themeTitle->setPosition({16.f, row4Y});
-        m_container->addChild(themeTitle, 4);
-
-        auto* tViolet = makePillButton("VIOLETA", {78.f, 22.f}, {38, 18, 58}, {157, 78, 221}, menu_selector(AetherOverlay::onThemeViolet));
-        tViolet->setPosition({110.f, row4Y});
-        m_menu->addChild(tViolet);
-
-        auto* tCrimson = makePillButton("CARMESI", {78.f, 22.f}, {54, 16, 26}, {239, 35, 60}, menu_selector(AetherOverlay::onThemeCrimson));
-        tCrimson->setPosition({194.f, row4Y});
-        m_menu->addChild(tCrimson);
-
-        auto* tCyan = makePillButton("CIAN", {78.f, 22.f}, {14, 42, 54}, {0, 212, 255}, menu_selector(AetherOverlay::onThemeCyan));
-        tCyan->setPosition({278.f, row4Y});
-        m_menu->addChild(tCyan);
-
-        auto* tEmerald = makePillButton("ESMERALDA", {88.f, 22.f}, {14, 48, 34}, {16, 185, 129}, menu_selector(AetherOverlay::onThemeEmerald));
-        tEmerald->setPosition({368.f, row4Y});
-        m_menu->addChild(tEmerald);
-
-        // CAJA INFERIOR: ESTADISTICAS Y CONSOLA EN VIVO
-        auto* logBox = CCLayerColor::create({8, 7, 14, 210}, panelW - 28.f, 82.f);
-        logBox->setPosition({14.f, 12.f});
+        // LOGS DE SALVADAS
+        auto* logBox = CCLayerColor::create({8, 7, 14, 215}, panelW - 20.f, 76.f);
+        logBox->setPosition({10.f, 8.f});
         m_container->addChild(logBox, 1);
 
-        std::string stats = fmt::format("CLICS SALVADOS: {}  |  TICKS: {}  |  STRAIGHT: {}%",
-            g_state.savedClicksCount,
-            g_state.cfg.bufferTicks,
-            g_state.cfg.straightFly ? g_state.cfg.straightPercent : 0
-        );
+        std::string stats = fmt::format("SALVADAS TOTALES: {}", g_state.savedClicksCount);
         auto* statsLabel = CCLabelBMFont::create(stats.c_str(), "goldFont.fnt");
-        statsLabel->setScale(0.32f);
+        statsLabel->setScale(0.28f);
         statsLabel->setAnchorPoint({0.f, 0.5f});
-        statsLabel->setPosition({20.f, 82.f});
+        statsLabel->setPosition({15.f, 75.f});
         m_container->addChild(statsLabel, 4);
 
         std::string combinedLog;
@@ -407,13 +333,13 @@ auto* hint = CCLabelBMFont::create("[SHIFT] MENU   [C] ON/OFF", "goldFont.fnt");
             combinedLog += "> " + g_state.recentLogs[i] + "\n";
         }
         if (combinedLog.empty()) {
-            combinedLog = "> Listo. Ajusta Ticks (0-60) y Straight-Fly (0-100%).\n";
+            combinedLog = "> Sin salvadas aun en esta sesion.\n";
         }
 
         auto* logLabel = CCLabelBMFont::create(combinedLog.c_str(), "chatFont.fnt");
-        logLabel->setScale(0.45f);
+        logLabel->setScale(0.38f);
         logLabel->setAnchorPoint({0.f, 1.f});
-        logLabel->setPosition({20.f, 70.f});
+        logLabel->setPosition({15.f, 65.f});
         logLabel->setColor({215, 210, 235});
         m_container->addChild(logLabel, 4);
     }
@@ -423,14 +349,12 @@ auto* hint = CCLabelBMFont::create("[SHIFT] MENU   [C] ON/OFF", "goldFont.fnt");
     void onToggleSystem(CCObject*) {
         g_state.cfg.enabled = !g_state.cfg.enabled;
         saveConfig();
-        pushLog(g_state.cfg.enabled ? "Motor predictivo ACTIVADO" : "Motor predictivo DESACTIVADO");
         rebuildUI();
     }
 
     void adjustTicks(int delta) {
         g_state.cfg.bufferTicks = std::clamp(g_state.cfg.bufferTicks + delta, 0, 60);
         saveConfig();
-        pushLog(fmt::format("Prediccion real: {} ticks ({:.0f} ms)", g_state.cfg.bufferTicks, (g_state.cfg.bufferTicks / 240.0f) * 1000.0f));
         rebuildUI();
     }
 
@@ -442,7 +366,6 @@ auto* hint = CCLabelBMFont::create("[SHIFT] MENU   [C] ON/OFF", "goldFont.fnt");
     void onToggleStraight(CCObject*) {
         g_state.cfg.straightFly = !g_state.cfg.straightFly;
         saveConfig();
-        pushLog(g_state.cfg.straightFly ? fmt::format("Straight-Fly ON ({}%)", g_state.cfg.straightPercent) : "Straight-Fly OFF");
         rebuildUI();
     }
 
@@ -450,7 +373,6 @@ auto* hint = CCLabelBMFont::create("[SHIFT] MENU   [C] ON/OFF", "goldFont.fnt");
         g_state.cfg.straightFly = true;
         g_state.cfg.straightPercent = std::clamp(g_state.cfg.straightPercent + delta, 0, 100);
         saveConfig();
-        pushLog(fmt::format("Fuerza Straight-Fly: {}%", g_state.cfg.straightPercent));
         rebuildUI();
     }
 
@@ -460,21 +382,8 @@ auto* hint = CCLabelBMFont::create("[SHIFT] MENU   [C] ON/OFF", "goldFont.fnt");
     void onToggleOrb(CCObject*) {
         g_state.cfg.orbAssist = !g_state.cfg.orbAssist;
         saveConfig();
-        pushLog(g_state.cfg.orbAssist ? "Auto-Orb / Rescate ON" : "Auto-Orb / Rescate OFF");
         rebuildUI();
     }
-
-    void applyTheme(ccColor3B accent, ccColor3B surface, std::string const& name) {
-        Mod::get()->setSettingValue("accent-color", accent);
-        Mod::get()->setSettingValue("surface-color", surface);
-        pushLog("Tema: " + name);
-        rebuildUI();
-    }
-
-    void onThemeViolet(CCObject*) { applyTheme({157, 78, 221}, {15, 12, 24}, "Violeta Neon"); }
-    void onThemeCrimson(CCObject*) { applyTheme({239, 35, 60}, {22, 10, 15}, "Carmesi Arcade"); }
-    void onThemeCyan(CCObject*) { applyTheme({0, 212, 255}, {10, 18, 26}, "Cian Electrico"); }
-    void onThemeEmerald(CCObject*) { applyTheme({16, 185, 129}, {10, 22, 18}, "Esmeralda"); }
 };
 
 AetherOverlay* getOrAttachOverlay() {
@@ -550,10 +459,13 @@ bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
 
 } // namespace
 
+// ============================================================================
+// DETECCION DE TECLA A (ABRIR/CERRAR) Y TECLA C (ON/OFF INSTANTANEO)
+// ============================================================================
 class $modify(AetherKeyboardHook, CCKeyboardDispatcher) {
     bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat, double timestamp) {
         if (down && !repeat) {
-            if (key == KEY_Shift || key == KEY_LeftShift || key == KEY_RightShift) {
+            if (key == KEY_A) {
                 if (auto* overlay = getOrAttachOverlay()) {
                     overlay->toggleMenu(!g_state.menuOpen);
                 }
@@ -562,9 +474,7 @@ class $modify(AetherKeyboardHook, CCKeyboardDispatcher) {
             if (key == KEY_C) {
                 g_state.cfg.enabled = !g_state.cfg.enabled;
                 saveConfig();
-                std::string msg = g_state.cfg.enabled ? "AETHERPULSE: ACTIVADO" : "AETHERPULSE: DESACTIVADO";
-                pushLog(msg);
-                showInstantToast(msg, g_state.cfg.enabled);
+                showInstantToast(g_state.cfg.enabled ? "AETHERPULSE: ON" : "AETHERPULSE: OFF", g_state.cfg.enabled);
                 if (g_state.menuOpen) {
                     if (auto* overlay = getOrAttachOverlay()) {
                         overlay->rebuildUI();
@@ -592,14 +502,12 @@ class $modify(AetherPlayerHook, PlayerObject) {
 
         g_state.holdingP1 = true;
 
-        // Retiene clics prematuros usando los ticks reales configurados (0 - 60)
         if (g_state.cfg.bufferTicks > 0 && trajectoryHitsHazard(pl, this, g_state.cfg.bufferTicks, true)) {
             int safeWait = std::min(g_state.cfg.bufferTicks, 18);
             if (!trajectoryHitsHazard(pl, this, safeWait, false)) {
                 g_state.pendingPress = true;
                 g_state.delayedPressTicks = g_state.cfg.bufferTicks;
-                g_state.savedClicksCount++;
-                pushLog(fmt::format("Clic retenido ({} ticks)", g_state.delayedPressTicks));
+                g_state.initialHeldTicks = g_state.cfg.bufferTicks;
                 return;
             }
         }
@@ -623,23 +531,26 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
         if (!g_state.cfg.enabled || !m_player1 || m_isPaused) return;
         if (g_state.rescueCooldown > 0) g_state.rescueCooldown--;
 
-        // 1. Liberacion en ventana segura segun los ticks configurados
+        // 1. Liberacion de clic prematuro retenido
         if (g_state.pendingPress) {
             g_state.delayedPressTicks--;
             int checkWindow = std::max(6, g_state.cfg.bufferTicks / 2);
             bool safeToJumpNow = !trajectoryHitsHazard(this, m_player1, checkWindow, true);
             if (safeToJumpNow || g_state.delayedPressTicks <= 0) {
+                int savedByTicks = std::max(1, g_state.initialHeldTicks - g_state.delayedPressTicks);
+                float savedMs = (savedByTicks / 240.0f) * 1000.0f;
                 g_state.pendingPress = false;
                 if (g_state.holdingP1) {
                     g_state.isSimulating = true;
                     m_player1->pushButton(PlayerButton::Jump);
                     g_state.isSimulating = false;
-                    pushLog("Salto ejecutado en ventana segura");
+                    g_state.savedClicksCount++;
+                    pushLog(fmt::format("#{} Clic retenido por {}t ({:.0f}ms)", g_state.savedClicksCount, savedByTicks, savedMs));
                 }
             }
         }
 
-        // 2. Auto-Orb y Salto de Rescate usando los ticks configurados
+        // 2. Auto-Orb y Salto de Rescate
         if (g_state.cfg.orbAssist && g_state.rescueCooldown == 0 && !g_state.pendingPress) {
             bool isGroundMode = !m_player1->m_isShip && !m_player1->m_isDart && !m_player1->m_isUFO && !m_player1->m_isSwing;
             if (isGroundMode) {
@@ -649,33 +560,29 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
                     g_state.isSimulating = false;
                     g_state.rescueCooldown = 18;
                     g_state.savedClicksCount++;
-                    pushLog("Orbe activado en timing exacto");
+                    pushLog(fmt::format("#{} Orbe salvado (timing exacto)", g_state.savedClicksCount));
                 } else if (m_player1->m_isOnGround && g_state.cfg.bufferTicks > 0) {
                     int look = std::clamp(g_state.cfg.bufferTicks, 6, 45);
                     if (trajectoryHitsHazard(this, m_player1, look, false) &&
                         !trajectoryHitsHazard(this, m_player1, look, true)) {
+                        float savedMs = (look / 240.0f) * 1000.0f;
                         g_state.isSimulating = true;
                         m_player1->pushButton(PlayerButton::Jump);
                         g_state.isSimulating = false;
                         g_state.rescueCooldown = 22;
                         g_state.savedClicksCount++;
-                        pushLog(fmt::format("Rescate ejecutado ({}t)", look));
+                        pushLog(fmt::format("#{} Salto rescate por {}t ({:.0f}ms)", g_state.savedClicksCount, look, savedMs));
                     }
                 }
             }
         }
 
-        // 3. Straight-Fly regulable en vivo (0% - 100%)
+        // 3. Straight-Fly regulable (0% - 100%)
         if (g_state.cfg.straightFly && g_state.cfg.straightPercent > 0 &&
             (m_player1->m_isShip || m_player1->m_isDart)) {
             double strength = g_state.cfg.straightPercent / 100.0;
-            double vy = m_player1->m_yVelocity;
+            m_player1->m_yVelocity *= (1.0 - (0.14 * strength));
 
-            // Amortiguacion proporcional a la fuerza elegida (0% = sin efecto, 100% = vuelo ultra recto)
-            double damping = 1.0 - (0.14 * strength);
-            m_player1->m_yVelocity = vy * damping;
-
-            // Estabilizacion de inclinacion visual y fisica en nave
             if (m_player1->m_isShip) {
                 float rot = m_player1->getRotation();
                 m_player1->setRotation(rot * static_cast<float>(1.0 - (0.22 * strength)));
@@ -703,5 +610,4 @@ class $modify(AetherDirectorHook, CCDirector) {
 
 $on_mod(Loaded) {
     loadConfig();
-    pushLog("AetherPulse listo (Ticks 0-60 y Straight-Fly 0-100%)");
 }
