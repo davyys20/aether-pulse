@@ -1,10 +1,7 @@
 {
   "geode": "5.12.0",
   "gd": {
-    "win": "2.2091",
-    "mac": "2.2091",
-    "android": "2.2091",
-    "ios": "2.2091"
+    "win": "2.2091"
   },
   "id": "davyys20.aetherpulse",
   "name": "AetherPulse",
@@ -28,10 +25,6 @@
       "category": "universal",
       "default": [
         "Shift"
-      ],
-      "platforms": [
-        "win",
-        "mac"
       ]
     },
     "keybind-toggle": {
@@ -41,10 +34,6 @@
       "category": "gameplay",
       "default": [
         "C"
-      ],
-      "platforms": [
-        "win",
-        "mac"
       ]
     },
     "ui-title": {
