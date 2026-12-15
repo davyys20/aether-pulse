@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <random>
 #include <string>
 
 using namespace geode::prelude;
@@ -14,8 +15,7 @@ namespace {
 
 struct ModConfig {
     bool enabled = true;
-    int bufferTicks = 14;
-    bool clickFix = true;
+    int saveRatePercent = 80;
     bool orbAssist = true;
     bool straightFly = true;
     int straightPercent = 65;
@@ -27,12 +27,7 @@ struct RuntimeState {
     bool menuOpen = false;
     bool isSimulating = false;
     bool holdingP1 = false;
-    int delayedPressTicks = 0;
-    int initialHeldTicks = 0;
-    bool pendingPress = false;
-    int delayedReleaseTicks = 0;
-    int initialReleaseTicks = 0;
-    bool pendingRelease = false;
+    int phaseGraceTicks = 0;
     int orbCooldown = 0;
     int savedClicksCount = 0;
     double shipHoldY = 0.0;
@@ -52,8 +47,7 @@ void pushLog(std::string const& msg) {
 void saveConfig() {
     auto* mod = Mod::get();
     mod->setSavedValue("enabled", g_state.cfg.enabled);
-    mod->setSavedValue("buffer-ticks", g_state.cfg.bufferTicks);
-    mod->setSavedValue("click-fix", g_state.cfg.clickFix);
+    mod->setSavedValue("save-rate", g_state.cfg.saveRatePercent);
     mod->setSavedValue("orb-assist", g_state.cfg.orbAssist);
     mod->setSavedValue("straight-fly", g_state.cfg.straightFly);
     mod->setSavedValue("straight-percent", g_state.cfg.straightPercent);
@@ -62,8 +56,7 @@ void saveConfig() {
 void loadConfig() {
     auto* mod = Mod::get();
     g_state.cfg.enabled = mod->getSavedValue<bool>("enabled", true);
-    g_state.cfg.bufferTicks = std::clamp<int>(mod->getSavedValue<int64_t>("buffer-ticks", 14), 0, 40);
-    g_state.cfg.clickFix = mod->getSavedValue<bool>("click-fix", true);
+    g_state.cfg.saveRatePercent = std::clamp<int>(mod->getSavedValue<int64_t>("save-rate", 80), 0, 100);
     g_state.cfg.orbAssist = mod->getSavedValue<bool>("orb-assist", true);
     g_state.cfg.straightFly = mod->getSavedValue<bool>("straight-fly", true);
     g_state.cfg.straightPercent = std::clamp<int>(mod->getSavedValue<int64_t>("straight-percent", 65), 0, 100);
@@ -213,7 +206,7 @@ public:
 
         auto winSize = CCDirector::get()->getWinSize();
         float panelW = 316.f;
-        float panelH = 238.f;
+        float panelH = 228.f;
 
         auto* dim = CCLayerColor::create({5, 4, 10, 110}, winSize.width, winSize.height);
         this->addChild(dim, 0);
@@ -267,84 +260,75 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         toggleBtn->setPosition({panelW / 2.f, panelH - 41.f});
         m_menu->addChild(toggleBtn);
 
+        // FILA 2: PORCENTAJE DE SALVADA (0% - 100%, por defecto 80%)
         float row2Y = panelH - 68.f;
-        float msDelay = (g_state.cfg.bufferTicks / 240.0f) * 1000.0f;
-        std::string tickTxt = fmt::format("TICKS: {} ({:.0f}ms)", g_state.cfg.bufferTicks, msDelay);
-        auto* ticksLabel = CCLabelBMFont::create(tickTxt.c_str(), "bigFont.fnt");
-        ticksLabel->setScale(0.28f);
-        ticksLabel->setAnchorPoint({0.f, 0.5f});
-        ticksLabel->setPosition({10.f, row2Y});
-        m_container->addChild(ticksLabel, 4);
+        std::string rateTxt = fmt::format("SALVADA: {}%", g_state.cfg.saveRatePercent);
+        auto* rateLabel = CCLabelBMFont::create(rateTxt.c_str(), "bigFont.fnt");
+        rateLabel->setScale(0.29f);
+        rateLabel->setAnchorPoint({0.f, 0.5f});
+        rateLabel->setPosition({10.f, row2Y});
+        m_container->addChild(rateLabel, 4);
 
-        auto* minus5 = makeBtn("-5", {26.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksMinus5));
-        minus5->setPosition({panelW - 104.f, row2Y});
+        auto* minus10 = makeBtn("-10", {32.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onRateMinus10));
+        minus10->setPosition({panelW - 122.f, row2Y});
+        m_menu->addChild(minus10);
+
+        auto* minus5 = makeBtn("-5", {28.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onRateMinus5));
+        minus5->setPosition({panelW - 88.f, row2Y});
         m_menu->addChild(minus5);
 
-        auto* minus1 = makeBtn("-1", {24.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksMinus1));
-        minus1->setPosition({panelW - 76.f, row2Y});
-        m_menu->addChild(minus1);
-
-        auto* plus1 = makeBtn("+1", {24.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksPlus1));
-        plus1->setPosition({panelW - 50.f, row2Y});
-        m_menu->addChild(plus1);
-
-        auto* plus5 = makeBtn("+5", {26.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onTicksPlus5));
-        plus5->setPosition({panelW - 22.f, row2Y});
+        auto* plus5 = makeBtn("+5", {28.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onRatePlus5));
+        plus5->setPosition({panelW - 56.f, row2Y});
         m_menu->addChild(plus5);
 
-        float row3Y = panelH - 93.f;
-        auto* fixBtn = makeBtn(
-            g_state.cfg.clickFix ? "CLICK FIX: ON" : "CLICK FIX: OFF",
-            {144.f, 19.f},
-            g_state.cfg.clickFix ? ccColor3B{28, 22, 46} : ccColor3B{24, 21, 30},
-            g_state.cfg.clickFix ? accent : ccColor3B{85, 85, 105},
-            menu_selector(AetherOverlay::onToggleClickFix)
-        );
-        fixBtn->setPosition({82.f, row3Y});
-        m_menu->addChild(fixBtn);
+        auto* plus10 = makeBtn("+10", {32.f, 18.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onRatePlus10));
+        plus10->setPosition({panelW - 22.f, row2Y});
+        m_menu->addChild(plus10);
 
-        auto* orbBtn = makeBtn(
-            g_state.cfg.orbAssist ? "AUTO-ORB: ON" : "AUTO-ORB: OFF",
-            {144.f, 19.f},
-            g_state.cfg.orbAssist ? ccColor3B{28, 22, 46} : ccColor3B{24, 21, 30},
-            g_state.cfg.orbAssist ? accent : ccColor3B{85, 85, 105},
-            menu_selector(AetherOverlay::onToggleOrb)
-        );
-        orbBtn->setPosition({panelW - 82.f, row3Y});
-        m_menu->addChild(orbBtn);
-
-        float row4Y = panelH - 117.f;
+        // FILA 3: STRAIGHT-FLY Y AUTO-ORB SEPARADOS
+        float row3Y = panelH - 94.f;
         auto* straightBtn = makeBtn(
-            g_state.cfg.straightFly ? fmt::format("STRAIGHT-FLY: {}%", g_state.cfg.straightPercent) : "STRAIGHT-FLY: OFF",
-            {196.f, 19.f},
+            g_state.cfg.straightFly ? fmt::format("SF: {}%", g_state.cfg.straightPercent) : "SF: OFF",
+            {84.f, 19.f},
             g_state.cfg.straightFly ? ccColor3B{28, 22, 46} : ccColor3B{24, 21, 30},
             g_state.cfg.straightFly ? accent : ccColor3B{85, 85, 105},
             menu_selector(AetherOverlay::onToggleStraight)
         );
-        straightBtn->setPosition({108.f, row4Y});
+        straightBtn->setPosition({52.f, row3Y});
         m_menu->addChild(straightBtn);
 
-        auto* sfDown = makeBtn("-10%", {44.f, 19.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onStraightDown));
-        sfDown->setPosition({panelW - 80.f, row4Y});
+        auto* sfDown = makeBtn("-10", {28.f, 19.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onStraightDown));
+        sfDown->setPosition({112.f, row3Y});
         m_menu->addChild(sfDown);
 
-        auto* sfUp = makeBtn("+10%", {44.f, 19.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onStraightUp));
-        sfUp->setPosition({panelW - 32.f, row4Y});
+        auto* sfUp = makeBtn("+10", {28.f, 19.f}, {24, 20, 36}, accent, menu_selector(AetherOverlay::onStraightUp));
+        sfUp->setPosition({143.f, row3Y});
         m_menu->addChild(sfUp);
 
-        auto* logBox = CCLayerColor::create({8, 7, 14, 215}, panelW - 20.f, 96.f);
+        auto* orbBtn = makeBtn(
+            g_state.cfg.orbAssist ? "AUTO-ORB: ON" : "AUTO-ORB: OFF",
+            {136.f, 19.f},
+            g_state.cfg.orbAssist ? ccColor3B{28, 22, 46} : ccColor3B{24, 21, 30},
+            g_state.cfg.orbAssist ? accent : ccColor3B{85, 85, 105},
+            menu_selector(AetherOverlay::onToggleOrb)
+        );
+        orbBtn->setPosition({panelW - 78.f, row3Y});
+        m_menu->addChild(orbBtn);
+
+        // FILA 4: LOG EN TIEMPO REAL
+        auto* logBox = CCLayerColor::create({8, 7, 14, 215}, panelW - 20.f, 104.f);
         logBox->setPosition({10.f, 8.f});
         m_container->addChild(logBox, 1);
 
-        std::string stats = fmt::format("CLICS CORREGIDOS: {}", g_state.savedClicksCount);
+        std::string stats = fmt::format("SALVADAS REALES: {}", g_state.savedClicksCount);
         auto* statsLabel = CCLabelBMFont::create(stats.c_str(), "goldFont.fnt");
         statsLabel->setScale(0.28f);
         statsLabel->setAnchorPoint({0.f, 0.5f});
-        statsLabel->setPosition({15.f, 95.f});
+        statsLabel->setPosition({15.f, 103.f});
         m_container->addChild(statsLabel, 4);
 
         auto* clearBtn = makeBtn("LIMPIAR", {54.f, 15.f}, {28, 20, 36}, accent, menu_selector(AetherOverlay::onClearLogs));
-        clearBtn->setPosition({panelW - 42.f, 95.f});
+        clearBtn->setPosition({panelW - 42.f, 103.f});
         m_menu->addChild(clearBtn);
 
         std::string combinedLog;
@@ -352,13 +336,13 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
             combinedLog += "> " + g_state.recentLogs[i] + "\n";
         }
         if (combinedLog.empty()) {
-            combinedLog = "> Sin correcciones aun.\n";
+            combinedLog = "> Sin salvadas aun.\n";
         }
 
         auto* logLabel = CCLabelBMFont::create(combinedLog.c_str(), "chatFont.fnt");
         logLabel->setScale(0.36f);
         logLabel->setAnchorPoint({0.f, 1.f});
-        logLabel->setPosition({15.f, 85.f});
+        logLabel->setPosition({15.f, 93.f});
         logLabel->setColor({215, 210, 235});
         m_container->addChild(logLabel, 4);
     }
@@ -371,28 +355,16 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
         rebuildUI();
     }
 
-    void adjustTicks(int delta) {
-        g_state.cfg.bufferTicks = std::clamp(g_state.cfg.bufferTicks + delta, 0, 40);
+    void adjustRate(int delta) {
+        g_state.cfg.saveRatePercent = std::clamp(g_state.cfg.saveRatePercent + delta, 0, 100);
         saveConfig();
         rebuildUI();
     }
 
-    void onTicksMinus5(CCObject*) { adjustTicks(-5); }
-    void onTicksMinus1(CCObject*) { adjustTicks(-1); }
-    void onTicksPlus1(CCObject*) { adjustTicks(1); }
-    void onTicksPlus5(CCObject*) { adjustTicks(5); }
-
-    void onToggleClickFix(CCObject*) {
-        g_state.cfg.clickFix = !g_state.cfg.clickFix;
-        saveConfig();
-        rebuildUI();
-    }
-
-    void onToggleOrb(CCObject*) {
-        g_state.cfg.orbAssist = !g_state.cfg.orbAssist;
-        saveConfig();
-        rebuildUI();
-    }
+    void onRateMinus10(CCObject*) { adjustRate(-10); }
+    void onRateMinus5(CCObject*) { adjustRate(-5); }
+    void onRatePlus5(CCObject*) { adjustRate(5); }
+    void onRatePlus10(CCObject*) { adjustRate(10); }
 
     void onToggleStraight(CCObject*) {
         g_state.cfg.straightFly = !g_state.cfg.straightFly;
@@ -409,6 +381,12 @@ auto* closeBtn = makeBtn("X", {20.f, 18.f}, {45, 18, 28}, {235, 64, 82}, menu_se
 
     void onStraightDown(CCObject*) { adjustStraight(-10); }
     void onStraightUp(CCObject*) { adjustStraight(10); }
+
+    void onToggleOrb(CCObject*) {
+        g_state.cfg.orbAssist = !g_state.cfg.orbAssist;
+        saveConfig();
+        rebuildUI();
+    }
 
     void onClearLogs(CCObject*) {
         g_state.recentLogs.clear();
@@ -432,72 +410,24 @@ AetherOverlay* getOrAttachOverlay() {
     return overlay;
 }
 
-// Lee la hitbox real de Hazard (pinchos/sierras) y Slope/Solid en Wave
-bool rectHitsObstacle(PlayLayer* pl, CCRect const& pRect, bool checkSolids) {
-    if (!pl || !pl->m_objects) return false;
-    float cx = pRect.getMidX();
-    float cy = pRect.getMidY();
-
-    for (auto* gObj : CCArrayExt<GameObject*>(pl->m_objects)) {
-        if (!gObj || gObj->m_isGroupDisabled) continue;
-        auto oPos = gObj->getPosition();
-        if (std::abs(oPos.x - cx) > 55.f || std::abs(oPos.y - cy) > 55.f) continue;
-
-        auto t = gObj->m_objectType;
-        bool isHazard = (t == GameObjectType::Hazard);
-        bool isSolid = checkSolids && (t == GameObjectType::Slope || t == GameObjectType::Solid);
-        if (!isHazard && !isSolid) continue;
-
-        CCRect hRect = gObj->getObjectRect();
-        if (hRect.size.width <= 0.f || hRect.size.height <= 0.f) {
-            hRect = {oPos.x - 8.f, oPos.y - 8.f, 16.f, 16.f};
-        }
-
-        if (pRect.intersectsRect(hRect)) {
-            return true;
-        }
-    }
-    return false;
+std::string getVehicleName(PlayerObject* p) {
+    if (!p) return "Cubo";
+    if (p->m_isDart) return "Wave";
+    if (p->m_isShip) return "Nave";
+    if (p->m_isBird) return "UFO";
+    if (p->m_isBall) return "Bola";
+    if (p->m_isRobot) return "Robot";
+    if (p->m_isSpider) return "Arana";
+    if (p->m_isSwing) return "Swing";
+    return "Cubo";
 }
 
-// Evalua la trayectoria futura en Wave (diagonal) o en salto terrestre
-bool pathHitsObstacle(PlayLayer* pl, PlayerObject* player, int ticks, bool goingUpOrJumping) {
-    if (!pl || !player || ticks <= 0) return false;
-
-    auto pos = player->getPosition();
-    float gravDir = player->m_isUpsideDown ? -1.0f : 1.0f;
-    float speedX = static_cast<float>(player->m_playerSpeed) * 10.38f;
-    float dt = 1.0f / 240.0f;
-
-    float scale = player->m_vehicleSize > 0.f ? player->m_vehicleSize : 1.0f;
-    float half = (player->m_isDart ? 4.2f : 7.0f) * scale;
-
-    float simX = pos.x;
-    float simY = pos.y;
-
-    if (player->m_isDart) {
-        float dir = (goingUpOrJumping ? 1.0f : -1.0f) * gravDir;
-        float velY = speedX * dir;
-        for (int t = 1; t <= ticks; ++t) {
-            simX += speedX * (dt * 60.0f);
-            simY += velY * (dt * 60.0f);
-            CCRect pRect = {simX - half, simY - half, half * 2.f, half * 2.f};
-            if (rectHitsObstacle(pl, pRect, true)) return true;
-        }
-        return false;
-    }
-
-    float velY = goingUpOrJumping ? (11.18f * gravDir) : static_cast<float>(player->m_yVelocity);
-    float gravity = -0.958f * gravDir;
-
-    for (int t = 1; t <= ticks; ++t) {
-        simX += speedX * (dt * 60.0f);
-        velY += gravity * (dt * 60.0f);
-        simY += velY * (dt * 60.0f);
-        CCRect pRect = {simX - half, simY - half, half * 2.f, half * 2.f};
-        if (rectHitsObstacle(pl, pRect, false)) return true;
-    }
-    return false;
+bool rollSaveChance(int percent) {
+    if (percent <= 0) return false;
+    if (percent >= 100) return true;
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> dist(1, 100);
+    return dist(rng) <= percent;
 }
 
 bool nearActivatableOrb(PlayLayer* pl, PlayerObject* player) {
@@ -552,139 +482,87 @@ class $modify(AetherKeyboardHook, CCKeyboardDispatcher) {
 
 class $modify(AetherPlayerHook, PlayerObject) {
     void pushButton(PlayerButton btn) {
-        if (!g_state.cfg.enabled || g_state.isSimulating || btn != PlayerButton::Jump) {
-            PlayerObject::pushButton(btn);
-            return;
-        }
-
-        auto* pl = PlayLayer::get();
-        if (!pl || this != pl->m_player1) {
-            PlayerObject::pushButton(btn);
-            return;
-        }
-
-        g_state.holdingP1 = true;
-        g_state.pendingRelease = false;
-
-        if (this->m_isShip) {
-            g_state.shipHoldY = this->getPositionY();
-            g_state.shipHoldActive = true;
-        }
-
-        int look = g_state.cfg.bufferTicks;
-        if (g_state.cfg.clickFix && look > 0) {
-            // 1. WAVE: Si pulsas muy pronto para subir y vas a rozar la punta superior,
-            // retiene tu subida hasta 12 ticks hasta pasar la punta limpia
-            if (this->m_isDart) {
-                int wLook = std::clamp(look, 4, 24);
-                if (pathHitsObstacle(pl, this, wLook, true) && !pathHitsObstacle(pl, this, std::min(wLook, 10), false)) {
-                    int holdTicks = std::min(wLook, 12);
-                    g_state.pendingPress = true;
-                    g_state.delayedPressTicks = holdTicks;
-                    g_state.initialHeldTicks = holdTicks;
-                    return;
-                }
-            }
-            // 2. CUBO/ROBOT/BOLA/ARANA: Retiene clics prematuros (tope 16 ticks para no "jalar")
-            else if (!this->m_isShip && !this->m_isBird && !this->m_isSwing && this->m_isOnGround) {
-                int maxHold = std::min(look, 16);
-                if (pathHitsObstacle(pl, this, look, true) && !pathHitsObstacle(pl, this, maxHold, false)) {
-                    g_state.pendingPress = true;
-                    g_state.delayedPressTicks = maxHold;
-                    g_state.initialHeldTicks = maxHold;
-                    return;
-                }
+        if (btn == PlayerButton::Jump && !g_state.isSimulating) {
+            g_state.holdingP1 = true;
+            if (this->m_isShip) {
+                g_state.shipHoldY = this->getPositionY();
+                g_state.shipHoldActive = true;
             }
         }
-
         PlayerObject::pushButton(btn);
     }
 
     void releaseButton(PlayerButton btn) {
-        if (!g_state.cfg.enabled || g_state.isSimulating || btn != PlayerButton::Jump) {
-            if (btn == PlayerButton::Jump) {
-                g_state.holdingP1 = false;
-                g_state.pendingPress = false;
-                g_state.pendingRelease = false;
-                g_state.shipHoldActive = false;
-            }
-            PlayerObject::releaseButton(btn);
-            return;
+        if (btn == PlayerButton::Jump && !g_state.isSimulating) {
+            g_state.holdingP1 = false;
+            g_state.shipHoldActive = false;
         }
-
-        auto* pl = PlayLayer::get();
-        if (!pl || this != pl->m_player1) {
-            PlayerObject::releaseButton(btn);
-            return;
-        }
-
-        g_state.holdingP1 = false;
-        g_state.pendingPress = false;
-        g_state.shipHoldActive = false;
-
-        // WAVE: Si soltaste un poco antes de tiempo y bajar ya te estrella contra la punta inferior,
-        // aguanta la bajada hasta 12 ticks para librar la punta y luego baja solo
-        int look = g_state.cfg.bufferTicks;
-        if (g_state.cfg.clickFix && this->m_isDart && look > 0) {
-            int wLook = std::clamp(look, 4, 24);
-            if (pathHitsObstacle(pl, this, wLook, false) && !pathHitsObstacle(pl, this, std::min(wLook, 10), true)) {
-                int holdTicks = std::min(wLook, 12);
-                g_state.pendingRelease = true;
-                g_state.delayedReleaseTicks = holdTicks;
-                g_state.initialReleaseTicks = holdTicks;
-                return;
-            }
-        }
-
         PlayerObject::releaseButton(btn);
     }
 };
 
 class $modify(AetherPlayLayerHook, PlayLayer) {
+    void resetLevel() {
+        g_state.phaseGraceTicks = 0;
+        g_state.orbCooldown = 0;
+        PlayLayer::resetLevel();
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* obj) {
+        if (!g_state.cfg.enabled || !player || player != m_player1) {
+            PlayLayer::destroyPlayer(player, obj);
+            return;
+        }
+
+        // Si ya estamos en los ticks de salida de una salvada recien ejecutada, evita doble muerte
+        if (g_state.phaseGraceTicks > 0) {
+            return;
+        }
+
+        // Evalua el porcentaje configurado (por defecto 80%)
+        if (rollSaveChance(g_state.cfg.saveRatePercent)) {
+            auto pPos = player->getPosition();
+            float objY = obj ? obj->getPositionY() : pPos.y;
+            float gravDir = player->m_isUpsideDown ? -1.0f : 1.0f;
+
+            // Determina si el obstaculo esta arriba o abajo y desvia la trayectoria hacia el lado libre
+            float safeDir = (pPos.y >= objY) ? 1.0f : -1.0f;
+            float shiftY = (player->m_isDart ? 11.5f : 13.5f) * safeDir;
+
+            player->setPositionY(pPos.y + shiftY);
+            player->m_position.y = pPos.y + shiftY;
+
+            if (player->m_isDart) {
+                player->m_yVelocity = 0.0;
+            } else if (player->m_isShip || player->m_isBird || player->m_isSwing) {
+                player->m_yVelocity = 3.2 * safeDir;
+            } else {
+                // En Cubo/Bola/Robot/Arana impulsa hacia arriba para librar el pincho
+                player->m_yVelocity = 8.8 * gravDir;
+            }
+
+            g_state.phaseGraceTicks = 14;
+            g_state.savedClicksCount++;
+
+            int pct = static_cast<int>(this->getCurrentPercent());
+            std::string veh = getVehicleName(player);
+            std::string dirTxt = (safeDir > 0.f) ? "Arriba" : "Abajo";
+            pushLog(fmt::format("#{} {} {}% ({})", g_state.savedClicksCount, veh, pct, dirTxt));
+            return;
+        }
+
+        PlayLayer::destroyPlayer(player, obj);
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
         if (!g_state.cfg.enabled || !m_player1 || m_isPaused) return;
+        if (g_state.phaseGraceTicks > 0) g_state.phaseGraceTicks--;
         if (g_state.orbCooldown > 0) g_state.orbCooldown--;
 
-        // 1. Liberar subida retenida (Wave o Salto) cuando ya paso la esquina peligrosa
-        if (g_state.cfg.clickFix && g_state.pendingPress) {
-            g_state.delayedPressTicks--;
-            int checkWin = std::max(6, g_state.cfg.bufferTicks / 2);
-            bool safeNow = !pathHitsObstacle(this, m_player1, checkWin, true);
-            if (safeNow || g_state.delayedPressTicks <= 0) {
-                int savedTicks = std::max(1, g_state.initialHeldTicks - g_state.delayedPressTicks);
-                float savedMs = (savedTicks / 240.0f) * 1000.0f;
-                g_state.pendingPress = false;
-                if (g_state.holdingP1) {
-                    g_state.isSimulating = true;
-                    m_player1->pushButton(PlayerButton::Jump);
-                    g_state.isSimulating = false;
-                    g_state.savedClicksCount++;
-                    pushLog(fmt::format("#{} Subida ajustada {}t ({:.0f}ms)", g_state.savedClicksCount, savedTicks, savedMs));
-                }
-            }
-        }
-
-        // 2. Liberar bajada retenida en Wave cuando ya paso la punta inferior
-        if (g_state.cfg.clickFix && g_state.pendingRelease) {
-            g_state.delayedReleaseTicks--;
-            int checkWin = std::max(6, g_state.cfg.bufferTicks / 2);
-            bool safeDownNow = !pathHitsObstacle(this, m_player1, checkWin, false);
-            if (safeDownNow || g_state.delayedReleaseTicks <= 0) {
-                int savedTicks = std::max(1, g_state.initialReleaseTicks - g_state.delayedReleaseTicks);
-                float savedMs = (savedTicks / 240.0f) * 1000.0f;
-                g_state.pendingRelease = false;
-                g_state.isSimulating = true;
-                m_player1->releaseButton(PlayerButton::Jump);
-                g_state.isSimulating = false;
-                g_state.savedClicksCount++;
-                pushLog(fmt::format("#{} Bajada Wave {}t ({:.0f}ms)", g_state.savedClicksCount, savedTicks, savedMs));
-            }
-        }
-
-        // 3. AUTO-ORB: Solo dispara si mantienes presionado encima de un orbe
-        if (g_state.cfg.orbAssist && g_state.orbCooldown == 0 && g_state.holdingP1 && !g_state.pendingPress) {
+        // AUTO-ORB: Solo actua cuando TU mantienes presionado encima de un orbe
+        if (g_state.cfg.orbAssist && g_state.orbCooldown == 0 && g_state.holdingP1) {
             bool isOrbVehicle = !m_player1->m_isShip && !m_player1->m_isDart && !m_player1->m_isBird && !m_player1->m_isSwing;
             if (isOrbVehicle && !m_player1->m_isOnGround && nearActivatableOrb(this, m_player1)) {
                 g_state.isSimulating = true;
@@ -696,7 +574,7 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
             }
         }
 
-        // 4. STRAIGHT-FLY en Nave
+        // STRAIGHT-FLY en Nave
         if (g_state.cfg.straightFly && g_state.cfg.straightPercent > 0 && m_player1->m_isShip) {
             double strength = g_state.cfg.straightPercent / 100.0;
             if (g_state.shipHoldActive) {
