@@ -1,14 +1,12 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
-#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCDirector.hpp>
-#include <Geode/loader/SettingV3.hpp>
+#include <Geode/modify/CCKeyboardDispatcher.hpp>
 #include <algorithm>
 #include <cmath>
 #include <deque>
 #include <string>
-#include <vector>
 
 using namespace geode::prelude;
 
@@ -16,10 +14,10 @@ namespace {
 
 struct ModConfig {
     bool enabled = true;
-    int bufferTicks = 12;          // 0..40 ticks a 240 TPS
+    int bufferTicks = 12;
     bool orbAssist = true;
     bool straightFly = true;
-    float straightStrength = 0.65f; // 0.0..1.0
+    float straightStrength = 0.65f;
     bool pauseOnMenu = true;
 };
 
@@ -39,7 +37,7 @@ RuntimeState g_state;
 
 void pushLog(std::string const& msg) {
     g_state.recentLogs.push_front(msg);
-    if (g_state.recentLogs.size() > 7) {
+    if (g_state.recentLogs.size() > 6) {
         g_state.recentLogs.pop_back();
     }
 }
@@ -51,7 +49,6 @@ void saveConfig() {
     mod->setSavedValue("orb-assist", g_state.cfg.orbAssist);
     mod->setSavedValue("straight-fly", g_state.cfg.straightFly);
     mod->setSavedValue("straight-strength", static_cast<double>(g_state.cfg.straightStrength));
-    mod->setSavedValue("pause-on-menu", g_state.cfg.pauseOnMenu);
 }
 
 void loadConfig() {
@@ -64,7 +61,6 @@ void loadConfig() {
         static_cast<float>(mod->getSavedValue<double>("straight-strength", 0.65)),
         0.0f, 1.0f
     );
-    g_state.cfg.pauseOnMenu = mod->getSavedValue<bool>("pause-on-menu", true);
 }
 
 ccColor3B getAccentColor() {
@@ -89,7 +85,7 @@ float getPanelScale() {
 }
 
 // ============================================================================
-// HUD DE NOTIFICACION INSTANTANEA (TECLA C)
+// BANNER INSTANTANEO AL PULSAR TECLA C
 // ============================================================================
 class ToastBanner : public CCNode {
 public:
@@ -106,8 +102,8 @@ public:
     bool init(std::string const& title, bool active) {
         if (!CCNode::init()) return false;
 
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
-        float w = 220.f;
+        auto winSize = CCDirector::get()->getWinSize();
+        float w = 230.f;
         float h = 34.f;
         this->setContentSize({w, h});
         this->setAnchorPoint({0.5f, 0.5f});
@@ -116,7 +112,7 @@ public:
         auto accent = active ? getAccentColor() : ccColor3B{235, 64, 82};
         auto surface = getSurfaceColor();
 
-        auto* bg = CCLayerColor::create({surface.r, surface.g, surface.b, 235}, w, h);
+        auto* bg = CCLayerColor::create({surface.r, surface.g, surface.b, 240}, w, h);
         this->addChild(bg);
 
         auto* border = CCDrawNode::create();
@@ -124,11 +120,11 @@ public:
         border->drawPolygon(rect, 4, {0, 0, 0, 0}, 1.5f, ccc4FFromccc3B(accent));
         this->addChild(border, 2);
 
-        auto* indicator = CCLayerColor::create({accent.r, accent.g, accent.b, 255}, 5.f, h);
-        this->addChild(indicator, 3);
+        auto* bar = CCLayerColor::create({accent.r, accent.g, accent.b, 255}, 5.f, h);
+        this->addChild(bar, 3);
 
         auto* label = CCLabelBMFont::create(title.c_str(), "bigFont.fnt");
-        label->setScale(0.38f);
+        label->setScale(0.36f);
         label->setPosition({w / 2.f + 3.f, h / 2.f});
         label->setColor({245, 242, 255});
         this->addChild(label, 4);
@@ -144,7 +140,7 @@ public:
 };
 
 void showInstantToast(std::string const& text, bool active) {
-    if (auto* scene = CCDirector::sharedDirector()->getRunningScene()) {
+    if (auto* scene = CCDirector::get()->getRunningScene()) {
         if (auto* old = scene->getChildByID("aetherpulse-toast"_spr)) {
             old->removeFromParent();
         }
@@ -161,12 +157,6 @@ class AetherOverlay : public CCLayer {
 protected:
     CCNode* m_container = nullptr;
     CCMenu* m_menu = nullptr;
-    CCLabelBMFont* m_statusLabel = nullptr;
-    CCLabelBMFont* m_ticksLabel = nullptr;
-    CCLabelBMFont* m_straightLabel = nullptr;
-    CCLabelBMFont* m_orbLabel = nullptr;
-    CCLabelBMFont* m_statsLabel = nullptr;
-    CCLabelBMFont* m_logLabel = nullptr;
 
 public:
     static AetherOverlay* create() {
@@ -182,28 +172,22 @@ public:
     bool init() override {
         if (!CCLayer::init()) return false;
         this->setTouchEnabled(true);
-        this->setKeypadEnabled(true);
         this->rebuildUI();
         return true;
     }
 
     void registerWithTouchDispatcher() override {
-        CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -510, true);
+        CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -510, true);
     }
 
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
         if (!g_state.menuOpen || !m_container) return false;
         auto local = m_container->convertToNodeSpace(touch->getLocation());
         auto size = m_container->getContentSize();
-        // Si toca fuera del panel, cierra el menu
         if (local.x < 0 || local.y < 0 || local.x > size.width || local.y > size.height) {
             toggleMenu(false);
         }
         return true;
-    }
-
-    void keyBackClicked() override {
-        if (g_state.menuOpen) toggleMenu(false);
     }
 
     void toggleMenu(bool open) {
@@ -215,12 +199,6 @@ public:
                 g_state.wasPausedBeforeMenu = pl->m_isPaused;
                 if (g_state.cfg.pauseOnMenu && !pl->m_isPaused) {
                     pl->pauseGame(false);
-                }
-            } else {
-                if (g_state.cfg.pauseOnMenu && !g_state.wasPausedBeforeMenu) {
-                    if (auto* pauseLayer = CCDirector::sharedDirector()->getRunningScene()->getChildByType<PauseLayer>(0)) {
-                        pauseLayer->onResume(nullptr);
-                    }
                 }
             }
         }
@@ -261,11 +239,10 @@ public:
     void rebuildUI() {
         this->removeAllChildren();
 
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        auto winSize = CCDirector::get()->getWinSize();
         float panelW = 430.f;
         float panelH = 265.f;
 
-        // Fondo tenue detras del panel
         auto* dim = CCLayerColor::create({5, 4, 10, 130}, winSize.width, winSize.height);
         this->addChild(dim, 0);
 
@@ -280,11 +257,9 @@ public:
         auto surface = getSurfaceColor();
         auto alpha = getPanelOpacity();
 
-        // Cuerpo principal
         auto* card = CCLayerColor::create({surface.r, surface.g, surface.b, alpha}, panelW, panelH);
         m_container->addChild(card, 0);
 
-        // Barra superior estilo Arcade
         auto* header = CCLayerColor::create({
             static_cast<GLubyte>(std::min(255, surface.r + 16)),
             static_cast<GLubyte>(std::min(255, surface.g + 12)),
@@ -294,14 +269,12 @@ public:
         header->setPosition({0.f, panelH - 36.f});
         m_container->addChild(header, 1);
 
-        // Borde neon exterior + linea divisoria
         auto* frame = CCDrawNode::create();
         CCPoint box[4] = {{0, 0}, {panelW, 0}, {panelW, panelH}, {0, panelH}};
         frame->drawPolygon(box, 4, {0, 0, 0, 0}, 2.0f, ccc4FFromccc3B(accent));
         frame->drawSegment({0.f, panelH - 36.f}, {panelW, panelH - 36.f}, 1.2f, ccc4FFromccc3B(accent));
         m_container->addChild(frame, 3);
 
-        // Titulo e indicador de teclas
         auto* title = CCLabelBMFont::create("AETHERPULSE // 2.2091", "bigFont.fnt");
         title->setScale(0.42f);
         title->setAnchorPoint({0.f, 0.5f});
@@ -319,12 +292,10 @@ public:
         m_menu->setPosition({0.f, 0.f});
         m_container->addChild(m_menu, 5);
 
-        // Boton Cerrar (X)
         auto* closeBtn = makePillButton("X", {26.f, 24.f}, {45, 18, 28}, {235, 64, 82}, menu_selector(AetherOverlay::onClose));
         closeBtn->setPosition({panelW - 20.f, panelH - 18.f});
         m_menu->addChild(closeBtn);
 
-        // Fila 1: Estado Principal (ON / OFF)
         ccColor3B stateFill = g_state.cfg.enabled
             ? ccColor3B{static_cast<GLubyte>(accent.r / 3), static_cast<GLubyte>(accent.g / 3), static_cast<GLubyte>(accent.b / 3)}
             : ccColor3B{40, 20, 26};
@@ -340,14 +311,13 @@ public:
         toggleBtn->setPosition({panelW / 2.f, panelH - 58.f});
         m_menu->addChild(toggleBtn);
 
-        // Fila 2: Prediccion de Input (Ticks a 240 TPS)
         float row2Y = panelH - 96.f;
         std::string tickTxt = fmt::format("PREDICCION: {} TICKS ({:.1f}f @60)", g_state.cfg.bufferTicks, g_state.cfg.bufferTicks / 4.0f);
-        m_ticksLabel = CCLabelBMFont::create(tickTxt.c_str(), "bigFont.fnt");
-        m_ticksLabel->setScale(0.34f);
-        m_ticksLabel->setAnchorPoint({0.f, 0.5f});
-        m_ticksLabel->setPosition({16.f, row2Y});
-        m_container->addChild(m_ticksLabel, 4);
+        auto* ticksLabel = CCLabelBMFont::create(tickTxt.c_str(), "bigFont.fnt");
+        ticksLabel->setScale(0.34f);
+        ticksLabel->setAnchorPoint({0.f, 0.5f});
+        ticksLabel->setPosition({16.f, row2Y});
+        m_container->addChild(ticksLabel, 4);
 
         auto* minus4 = makePillButton("-4", {32.f, 22.f}, {26, 22, 38}, accent, menu_selector(AetherOverlay::onTicksMinus4));
         minus4->setPosition({panelW - 122.f, row2Y});
@@ -365,7 +335,6 @@ public:
         plus4->setPosition({panelW - 22.f, row2Y});
         m_menu->addChild(plus4);
 
-        // Fila 3: Straight-Fly & Orb Safe-Timing
         float row3Y = panelH - 130.f;
         auto* straightBtn = makePillButton(
             g_state.cfg.straightFly
@@ -389,7 +358,6 @@ public:
         orbBtn->setPosition({panelW - 111.f, row3Y});
         m_menu->addChild(orbBtn);
 
-        // Fila 4: Temas Rapidos (Personalizacion instantanea sin salir del nivel)
         float row4Y = panelH - 164.f;
         auto* themeTitle = CCLabelBMFont::create("TEMA:", "bigFont.fnt");
         themeTitle->setScale(0.32f);
@@ -413,32 +381,31 @@ public:
         tEmerald->setPosition({358.f, row4Y});
         m_menu->addChild(tEmerald);
 
-        // Caja inferior: Telemetria y Log en vivo
         auto* logBox = CCLayerColor::create({8, 7, 14, 210}, panelW - 28.f, 68.f);
         logBox->setPosition({14.f, 12.f});
         m_container->addChild(logBox, 1);
 
         std::string stats = fmt::format("CLICS SALVADOS EN SESION: {}   |   240 TPS ENGINE", g_state.savedClicksCount);
-        m_statsLabel = CCLabelBMFont::create(stats.c_str(), "goldFont.fnt");
-        m_statsLabel->setScale(0.32f);
-        m_statsLabel->setAnchorPoint({0.f, 0.5f});
-        m_statsLabel->setPosition({20.f, 68.f});
-        m_container->addChild(m_statsLabel, 4);
+        auto* statsLabel = CCLabelBMFont::create(stats.c_str(), "goldFont.fnt");
+        statsLabel->setScale(0.32f);
+        statsLabel->setAnchorPoint({0.f, 0.5f});
+        statsLabel->setPosition({20.f, 68.f});
+        m_container->addChild(statsLabel, 4);
 
         std::string combinedLog;
         for (size_t i = 0; i < std::min<size_t>(3, g_state.recentLogs.size()); ++i) {
             combinedLog += "> " + g_state.recentLogs[i] + "\n";
         }
         if (combinedLog.empty()) {
-            combinedLog = "> Listo. Usa [Mayus] para abrir/cerrar y [C] para alternar.\n";
+            combinedLog = "> Listo. Usa [Mayus/Shift] para abrir/cerrar y [C] para alternar.\n";
         }
 
-        m_logLabel = CCLabelBMFont::create(combinedLog.c_str(), "chatFont.fnt");
-        m_logLabel->setScale(0.45f);
-        m_logLabel->setAnchorPoint({0.f, 1.f});
-        m_logLabel->setPosition({20.f, 56.f});
-        m_logLabel->setColor({215, 210, 235});
-        m_container->addChild(m_logLabel, 4);
+        auto* logLabel = CCLabelBMFont::create(combinedLog.c_str(), "chatFont.fnt");
+        logLabel->setScale(0.45f);
+        logLabel->setAnchorPoint({0.f, 1.f});
+        logLabel->setPosition({20.f, 56.f});
+        logLabel->setColor({215, 210, 235});
+        m_container->addChild(logLabel, 4);
     }
 
     void onClose(CCObject*) { toggleMenu(false); }
@@ -490,7 +457,7 @@ public:
 };
 
 AetherOverlay* getOrAttachOverlay() {
-    auto* scene = CCDirector::sharedDirector()->getRunningScene();
+    auto* scene = CCDirector::get()->getRunningScene();
     if (!scene) return nullptr;
 
     if (auto* existing = typeinfo_cast<AetherOverlay*>(scene->getChildByID("aetherpulse-overlay"_spr))) {
@@ -504,9 +471,6 @@ AetherOverlay* getOrAttachOverlay() {
     return overlay;
 }
 
-// ============================================================================
-// LOGICA DE PREDICCION Y STRAIGHT-FLY EN PLAYLAYER
-// ============================================================================
 bool wouldCollideSoon(PlayLayer* pl, PlayerObject* player, int lookaheadTicks) {
     if (!pl || !player || !pl->m_objects) return false;
 
@@ -515,7 +479,6 @@ bool wouldCollideSoon(PlayLayer* pl, PlayerObject* player, int lookaheadTicks) {
     float velY = static_cast<float>(player->m_yVelocity);
     float dt = 1.0f / 240.0f;
 
-    // Proyeccion cinematica rapida sobre los proximos ticks sin tocar el nivel real
     for (int t = 1; t <= lookaheadTicks; ++t) {
         float simX = pos.x + speedX * (dt * t * 60.0f);
         float simY = pos.y + velY * (dt * t * 60.0f);
@@ -525,7 +488,6 @@ bool wouldCollideSoon(PlayLayer* pl, PlayerObject* player, int lookaheadTicks) {
             auto* gObj = typeinfo_cast<GameObject*>(obj);
             if (!gObj || gObj->m_isGroupDisabled) continue;
 
-            // Solo evalua peligros (Hazard = 2) cercanos en el eje X
             if (gObj->m_objectType == GameObjectType::Hazard) {
                 auto oPos = gObj->getPosition();
                 if (std::abs(oPos.x - simX) < 13.5f && std::abs(oPos.y - simY) < 13.5f) {
@@ -540,8 +502,35 @@ bool wouldCollideSoon(PlayLayer* pl, PlayerObject* player, int lookaheadTicks) {
 } // namespace
 
 // ============================================================================
-// HOOKS DE GEOMETRY DASH 2.2091
+// DETECCION DIRECTA DE TECLAS SHIFT (MAYUS) Y C
 // ============================================================================
+class $modify(AetherKeyboardHook, CCKeyboardDispatcher) {
+    bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat) {
+        if (down && !repeat) {
+            if (key == KEY_Shift || key == KEY_LeftShift || key == KEY_RightShift) {
+                if (auto* overlay = getOrAttachOverlay()) {
+                    overlay->toggleMenu(!g_state.menuOpen);
+                }
+                return true;
+            }
+            if (key == KEY_C) {
+                g_state.cfg.enabled = !g_state.cfg.enabled;
+                saveConfig();
+                std::string msg = g_state.cfg.enabled ? "AETHERPULSE: ACTIVADO" : "AETHERPULSE: DESACTIVADO";
+                pushLog(msg);
+                showInstantToast(msg, g_state.cfg.enabled);
+                if (g_state.menuOpen) {
+                    if (auto* overlay = getOrAttachOverlay()) {
+                        overlay->rebuildUI();
+                    }
+                }
+                return true;
+            }
+        }
+        return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat);
+    }
+};
+
 class $modify(AetherPlayerHook, PlayerObject) {
     void pushButton(PlayerButton btn) {
         if (!g_state.cfg.enabled || g_state.isSimulating || btn != PlayerButton::Jump) {
@@ -557,8 +546,6 @@ class $modify(AetherPlayerHook, PlayerObject) {
 
         g_state.holdingP1 = true;
 
-        // Si el clic inmediato provoca impacto en los primeros 2 ticks pero retrasarlo salva al jugador,
-        // retenemos el clic hasta el tick seguro dentro del presupuesto configurado.
         if (g_state.cfg.bufferTicks > 0 && wouldCollideSoon(pl, this, 2)) {
             g_state.pendingPress = true;
             g_state.delayedPressTicks = std::min(g_state.cfg.bufferTicks, 8);
@@ -585,7 +572,6 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
 
         if (!g_state.cfg.enabled || !m_player1 || m_isPaused) return;
 
-        // Ejecutar clic retenido cuando llega el tick seguro
         if (g_state.pendingPress) {
             g_state.delayedPressTicks--;
             if (g_state.delayedPressTicks <= 0 || !wouldCollideSoon(this, m_player1, 2)) {
@@ -598,7 +584,6 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
             }
         }
 
-        // Asistencia suave de Straight-Fly para Nave y Wave
         if (g_state.cfg.straightFly && (m_player1->m_isShip || m_player1->m_isDart)) {
             double vy = m_player1->m_yVelocity;
             double damping = 1.0 - (0.045 * g_state.cfg.straightStrength);
@@ -609,37 +594,13 @@ class $modify(AetherPlayLayerHook, PlayLayer) {
     }
 };
 
-// Boton de acceso rapido tambien en el menu de pausa (util para movil o raton)
-class $modify(AetherPauseHook, PauseLayer) {
-    void customSetup() {
-        PauseLayer::customSetup();
-
-        auto* spr = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png");
-        if (!spr) return;
-        spr->setScale(0.65f);
-        spr->setColor(getAccentColor());
-
-        auto* btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(AetherPauseHook::onOpenAether));
-        if (auto* leftMenu = this->getChildByID("left-button-menu")) {
-            leftMenu->addChild(btn);
-            leftMenu->updateLayout();
-        }
-    }
-
-    void onOpenAether(CCObject*) {
-        if (auto* overlay = getOrAttachOverlay()) {
-            overlay->toggleMenu(true);
-        }
-    }
-};
-
 class $modify(AetherDirectorHook, CCDirector) {
     void willSwitchToScene(CCScene* scene) {
         CCDirector::willSwitchToScene(scene);
         if (!scene) return;
 
         Loader::get()->queueInMainThread([scene = Ref(scene)]() {
-            if (CCDirector::sharedDirector()->getRunningScene() != scene) return;
+            if (CCDirector::get()->getRunningScene() != scene) return;
             if (!scene->getChildByID("aetherpulse-overlay"_spr)) {
                 auto* overlay = AetherOverlay::create();
                 overlay->setID("aetherpulse-overlay"_spr);
@@ -650,35 +611,7 @@ class $modify(AetherDirectorHook, CCDirector) {
     }
 };
 
-// ============================================================================
-// REGISTRO DE ATAJOS DE TECLADO (MAYUS / SHIFT Y C)
-// ============================================================================
 $on_mod(Loaded) {
     loadConfig();
     pushLog("AetherPulse cargado para GD 2.2091");
-
-    // Tecla Mayus (Shift): Abre o cierra el panel flotante en pantalla
-    listenForKeybindSettingPresses("keybind-menu", [](Keybind const&, bool down, bool repeat, double) {
-        if (!down || repeat) return;
-        if (auto* overlay = getOrAttachOverlay()) {
-            overlay->toggleMenu(!g_state.menuOpen);
-        }
-    });
-
-    // Tecla C: Activa o desactiva el mod instantaneamente
-    listenForKeybindSettingPresses("keybind-toggle", [](Keybind const&, bool down, bool repeat, double) {
-        if (!down || repeat) return;
-        g_state.cfg.enabled = !g_state.cfg.enabled;
-        saveConfig();
-
-        std::string msg = g_state.cfg.enabled ? "AETHERPULSE: ACTIVADO" : "AETHERPULSE: DESACTIVADO";
-        pushLog(msg);
-        showInstantToast(msg, g_state.cfg.enabled);
-
-        if (g_state.menuOpen) {
-            if (auto* overlay = getOrAttachOverlay()) {
-                overlay->rebuildUI();
-            }
-        }
-    });
 }
