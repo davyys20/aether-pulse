@@ -178,8 +178,8 @@ public:
         float x0 = winSize.width - totalW - 12.f;
         float y0 = winSize.height - totalH - 12.f;
 
-        auto* bg = CCLayerColor::create({12, 10, 20, g_state.cfg.gridActive ? 190 : 110}, totalW, totalH);
-        bg->setPosition({x0, y0});
+        GLubyte alpha = static_cast<GLubyte>(g_state.cfg.gridActive ? 190 : 110);
+        auto* bg = CCLayerColor::create({12, 10, 20, alpha}, totalW, totalH);
         this->addChild(bg, 0);
 
         auto* draw = CCDrawNode::create();
